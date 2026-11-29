@@ -1,0 +1,16 @@
+data/
+datasets/
+checkpoints/
+*.pt
+*.pth
+*.ckpt
+__pycache__/
+.venv/
+mlruns/
+wandb/
+.env
+runs/
+
+.DS_Store
+.pytest_cache/
+docs/DALM_P*
