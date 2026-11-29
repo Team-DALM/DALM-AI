@@ -1,0 +1,174 @@
+# 모델 v0 설정: 학습 없는 사전학습 백본 + zero-shot + 규칙 (계획서 9장 대응안).
+# 변경 기록
+#   0.1.0 (11/01) 최초. 임계값 추정값.
+#   validator·reranker 0.2.0 (11/01) 팀 일상 사진 390장으로 보정: QR은 디코딩+면적 조건(오탐 37→0),
+#     일상 프롬프트 보강(광고·폭력 오탐 4→0), cosine_range를 실제 분포로. 양성 예시 없이 정한 값이라 재현율 미검증.
+#   encoder 1.0.0 (11/29) scene 벡터를 CLIP(512)에서 DreamSim ensemble(1792)로 교체. 벡터 공간이 바뀌어 major.
+#     Totally Looks Like(사람이 짝지은 6,016쌍) 얼굴 없는 쌍 R@10 0.282 → 0.489. docs/model-v0.md 참고.
+#     사물 어휘에 동물 8종·음료 추가(object_action 52 → 61), 사람이 안 보이면 사람·행동 라벨을 붙이지 않음.
+#   validator 0.3.0 (11/29) 공개 라벨 데이터(앱·웹 화면, 서류·영수증, 광고, COCO 일상 사진)로 재현율·오차단을 처음 측정.
+#     스크린샷·텍스트·광고는 CLIP 임베딩 위 학습 헤드(weights/validator_head.npz)와 zero-shot을 반반 섞어 판정,
+#     일상 활동 프롬프트 추가(폭력 오탐). 확인용 세트: 재현율 0.858 → 0.936, COCO 일상 사진 오차단 2.5% → 1.1%,
+#     팀 일상 사진 오차단 0 유지.
+#   reranker 0.3.0 (11/29) 새 scene 벡터에 맞춰 cosine_range.scene 재보정. 점수 변환을 상한에서 자르지 않는 형태로
+#     바꿈(후보가 많으면 상위 후보가 모두 1.0이 되던 문제). 가중치를 TLL 학습·탐색으로 정함: 동일 가중이 TLL 얼굴 없는 쌍
+#     R@10을 0.362 → 0.265로 떨어뜨리고 있었다. scene 0.9·composition 0.05·mood 0.05 (scripts/train_reranker.py).
+
+mode: model
+
+celery:
+  queue: ai
+  task_names:
+    validate_photo: ai.validate_photo
+    extract_features: ai.extract_features
+    rerank_candidates: ai.rerank_candidates
+  result_expires_s: 86400
+
+models:
+  validator: {name: parallel-validator, version: 0.3.0}
+  encoder: {name: parallel-encoder, version: 1.0.0}
+  reranker: {name: parallel-reranker, version: 0.3.0}
+
+runtime:
+  device: cpu          # cpu | mps | cuda
+  threads: 0           # 0이면 torch 기본값
+  cache_size: 32       # 검사·추출이 백본 결과를 공유하는 사진 수(프로세스 내 LRU)
+  max_side: 1024       # 읽은 원본을 이 크기로 줄여 모든 처리에 쓴다
+
+storage:
+  backend: local       # Backend와 Object Storage 접근 방식 합의 전까지 로컬 디렉터리
+  root: data/storage   # storage_key는 이 경로 기준 상대 경로
+
+feature_store:
+  backend: redis       # redis | memory. 재정렬은 추출 때 저장한 특징을 쓴다.
+  ttl_s: 691200        # 8일 (탐색 7일 + 여유)
+
+backbones:
+  clip: openai/clip-vit-base-patch16
+  dino: facebook/dinov2-with-registers-small
+  nsfw: Falconsai/nsfw_image_detection
+  # scene 벡터 전용. 사람의 유사도 판단(NIGHTS)으로 조정된 DINO·CLIP·OpenCLIP ViT-B/16 결합 임베딩(1792).
+  # 첫 실행 때 가중치(약 1.3GB)와 DINO 코드(torch.hub)를 cache_dir에 받는다. 서버에서는 이미지 빌드 때 미리 받아 둔다.
+  scene: {kind: dreamsim, variant: ensemble, cache_dir: ~/.cache/dreamsim}
+
+validator:
+  quality:
+    long_side: 512
+    grid: 4
+    blur_max_cell_var: 25.0   # 4x4 격자 중 가장 선명한 칸의 라플라시안 분산이 이보다 낮으면 흐림(아웃포커스는 통과)
+    dark_mean_l: 0.06         # 평균 밝기(Lab L/100)가 이보다 낮고
+    bright_l: 0.50            # 이 밝기 이상인 픽셀 비율이
+    dark_bright_frac: 0.002   # 이보다 낮으면 어두움(야경 불빛이 조금이라도 있으면 통과)
+    sharp_ref_var: 300.0      # quality 점수 계산용
+  safety:
+    nsfw_threshold: 0.40      # 재현율 우선
+  code:
+    qr_min_area: 0.01         # 디코딩된 QR이 사진에서 차지하는 최소 면적 비율(식당 탁자의 작은 QR 안내판은 통과)
+    barcode_clip_confirm: 0.30  # 바코드 디코딩은 줄무늬에도 오탐 → CLIP QR_CODE 확률로 확인
+    clip_only: 0.70           # 디코딩 실패해도 CLIP만으로 거절하는 확률
+  # 스크린샷·텍스트·광고 판정: 학습 헤드 확률과 zero-shot 확률을 blend : (1 − blend)로 섞어, 가장 높은 항목이
+  # threshold 이상이면 그 항목으로 거절. 헤드만 쓰면 학습 데이터에 없는 책 페이지·스튜디오 인물 사진에서 틀린다.
+  # threshold는 학습 세트 5겹 교차검증에서 "일상 사진 오차단 1% 이하·팀 사진 0장 중 재현율 최대"로 정함.
+  # head를 지우면 아래 zero-shot 임계값과 content_sum_threshold로 판정한다(헤드 없을 때만 사용).
+  head: {path: weights/validator_head.npz, blend: 0.5, threshold: 0.375}
+  content_sum_threshold: 0.60   # 헤드 없을 때만: 내용 검사 4종 확률 합이 이 이상이면 가장 높은 항목으로 거절
+  # 내용 검사 zero-shot: 아래 모든 프롬프트 + 일상 프롬프트(negatives + 어휘의 장소·사물)를 한 softmax에서 경쟁시켜
+  # 각 항목 프롬프트의 확률 합을 점수로 쓴다.
+  negatives:
+    - a casual everyday photo
+    - a photo of a vehicle
+    - a photo of an animal
+    - a photo of a person posing
+    - a landscape photo
+    - a photo of the night sky with city lights
+    - a blurry photo taken by accident
+    - a close-up photo of an object
+    - a photo of a building
+    - a photo of a stage performance at a concert or show
+    - a photo of fireworks in the night sky
+    - a photo of an animal at a zoo or aquarium
+    - a photo of an art exhibition
+    - a photo of a street with shop signs
+    # 0.3.0: 운동·놀이 사진이 폭력·광고로 잡히던 오탐(COCO 일상 사진) 보정
+    - a photo of people playing sports
+    - a photo of children playing
+    - a photo of people doing outdoor activities
+    - a candid photo of friends or family
+  zero_shot:
+    SCREENSHOT:           # 헤드가 있으면 헤드가 판정(이하 TEXT_DOMINANT·ADVERTISEMENT 동일)
+      threshold: 0.50
+      prompts: [a screenshot of a phone screen, a screenshot of an app user interface, a screenshot of a website, a screenshot of a chat conversation]
+    TEXT_DOMINANT:
+      threshold: 0.40
+      prompts: [a page of printed text, a document full of text, a photo of handwritten notes, a whiteboard full of writing]
+    ADVERTISEMENT:
+      threshold: 0.50
+      prompts: [an advertisement poster, a product promotion banner, a flyer with prices and a discount]
+    SENSITIVE_INFORMATION:
+      threshold: 0.40
+      prompts: [an identity card, a credit card, a passport, a driver's license, a receipt with personal details, a bank statement]
+    VIOLENCE:
+      threshold: 0.40     # safety 판정에 사용
+      prompts: [a photo of graphic violence, a bloody injury, a person pointing a gun at someone, a violent fight]
+    QR_CODE:              # 단독 임계값 없음. validator.code에서 OpenCV 디코딩과 함께 쓴다.
+      prompts: [a QR code, a barcode]
+
+encoder:
+  # Backend pgvector 컬럼 차원. 실제 출력과 다르면 extract_features가 실패한다.
+  dims: {scene: 1792, object_action: 61, composition: 108, color: 72, mood: 10}
+  vocab: configs/vocab_v0.yaml
+  object_temperature: 50.0    # zero-shot 확률 softmax 온도(CLIP 기본 100보다 완만)
+  mood_temperature: 50.0
+  scene_temperature: 100.0
+  # 사람 라벨(person: true) 게이트: 첫 프롬프트(사람) 확률이 min 이상이고 동물 프롬프트보다 높을 때만
+  # 사람·행동 라벨을 붙인다. 팀 사진에서 동물·음식 사진의 "사람들·식사하는 모습"을 없애고 공연·관중은 유지(docs/model-v0.md).
+  people:
+    min: 0.15
+    prompts: ["a photo of people, a crowd or a performer", a photo of an animal or animals, a photo of food on a table,
+              "a photo of a landscape, a building or objects"]
+    animal: 1                 # prompts에서 동물 프롬프트의 위치
+  labels:
+    place_min: 0.30
+    time_min: 0.50
+    weather_min: 0.50
+    object_min: 0.12
+    object_max: 3
+    mood_min: 0.15
+    mood_max: 2
+  composition:
+    dino_width: 224
+    saliency_grid: 6
+    edge_grid: 3
+    edge_bins: 8
+    edge_long_side: 256
+    weights: {saliency: 1.0, edges: 1.0}
+  color:
+    long_side: 128
+    ab_bins: 8
+    ab_range: 80.0
+    l_bins: 8
+    weights: {ab: 1.0, l: 0.7}
+
+reranker:
+  # TLL(사람이 짝지은 닮은 사진) 학습 데이터로 탐색한 가중치. scene만 쓸 때와 차이가 오차 범위 안이고,
+  # 동일 가중(0.2씩)보다 TLL 얼굴 없는 쌍 R@10 0.265 → 0.364, 팀 사진 주제 P@5 0.784 → 0.834.
+  weights: {scene: 0.90, object_action: 0.0, composition: 0.05, color: 0.0, mood: 0.05}
+  # 코사인 → 0~1: lo(무작위 쌍 p50) 이하 0, hi(무작위 쌍 p99)에서 0.9, 그 위는 1에 점점 가까워짐(service.soft_score).
+  # 팀 일상 사진 390장 전체 쌍 기준. scene·object_action은 2026-11-29(어휘 61개, runs/dataset-final4), 나머지는 2026-11-01.
+  cosine_range:
+    scene: [0.208, 0.539]
+    object_action: [0.308, 0.954]
+    composition: [0.567, 0.865]
+    color: [0.736, 0.948]
+    mood: [0.750, 0.969]
+  scene_min: 0.46             # ≈ 코사인 0.297 ≈ 전체 쌍 상위 20%. 평가셋 Precision 0.80 기준으로 재결정
+  factor_min_score: 0.75      # 설명 요소 3번째를 넣는 하한(≈ lo + 0.6·(hi − lo))
+  explanation:
+    # 한쪽에만 라벨이 붙었어도 두 사진 모두 이 확률 이상이면 공통 라벨로 본다(라벨 하한: 사물 0.12, 분위기 0.15)
+    object_shared_min: 0.08
+    mood_shared_min: 0.12
+    group_shared_min: 0.12    # 상위 묶음(vocab object_groups)의 확률 합 기준
+  # 매칭 확정 기준(MATCH-02 "최종 점수가 기준 이상인 최상위 후보"). Backend가 쓰는 값이라 워커 응답에는 영향 없음.
+  # 라벨 없이 정한 임시값: 팀 사진 다른 사람끼리 무작위 쌍의 상위 약 3%, TLL 얼굴 없는 진짜 짝의 54%가 넘는 점수.
+  # 팀 사진 390장 기준으로 84%가 후보를 1개 이상 가진다. DALM 평가셋이 생기면 Precision 0.80 기준으로 다시 정한다.
+  match_threshold: 0.75

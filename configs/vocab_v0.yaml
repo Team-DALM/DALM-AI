@@ -1,0 +1,143 @@
+# 라벨 어휘 v0 (zero-shot 프롬프트 + 한국어 표기).
+# objects·moods 항목을 추가·삭제·재정렬하면 object_action·mood 벡터 차원/의미가 바뀐다 → encoder major 버전 변경.
+# 코드는 scene(장소·시간·날씨)·objects·moods 전체에서 유일해야 한다.
+
+scene:
+  place:  # "a photo of {prompt}."
+    alley: {ko: 골목, prompt: a narrow alley}
+    street: {ko: 거리, prompt: a city street}
+    cafe: {ko: 카페, prompt: a cafe interior}
+    restaurant: {ko: 식당, prompt: a restaurant}
+    room: {ko: 방, prompt: a room at home}
+    kitchen: {ko: 부엌, prompt: a kitchen}
+    office: {ko: 사무실, prompt: an office}
+    classroom: {ko: 강의실, prompt: a classroom or lecture hall}
+    library: {ko: 도서관, prompt: a library}
+    campus: {ko: 캠퍼스, prompt: a university campus}
+    park: {ko: 공원, prompt: a park}
+    playground: {ko: 놀이터, prompt: a playground}
+    forest: {ko: 숲, prompt: a forest}
+    mountain: {ko: 산, prompt: a mountain}
+    field: {ko: 들판, prompt: an open field}
+    beach: {ko: 바닷가, prompt: a beach by the sea}
+    riverside: {ko: 강가, prompt: a riverside}
+    bridge_view: {ko: 다리 위, prompt: a view from a bridge}
+    subway: {ko: 지하철, prompt: a subway train or station}
+    bus_interior: {ko: 버스 안, prompt: the inside of a bus}
+    rooftop: {ko: 옥상, prompt: a rooftop}
+    market: {ko: 시장, prompt: a traditional market}
+    store: {ko: 가게, prompt: a small store}
+    stairs: {ko: 계단, prompt: a staircase}
+    window_side: {ko: 창가, prompt: a view through a window}
+    sky_view: {ko: 하늘, prompt: the open sky}
+  time:  # "a photo taken {prompt}."
+    morning: {ko: 아침, prompt: in the early morning}
+    daytime: {ko: 한낮, prompt: in bright daylight}
+    evening: {ko: 저녁, prompt: at sunset in the evening}
+    night: {ko: 밤, prompt: at night}
+    indoor_light: {ko: 실내, prompt: indoors under artificial light, label: false}
+  weather:  # "a photo taken {prompt}." label: false 항목은 라벨로 쓰지 않는다(비교 기준용).
+    clear: {ko: 맑은 날, adj: 맑은, prompt: on a clear day, label: false}
+    indoor: {ko: 실내, adj: 실내, prompt: indoors, label: false}
+    cloudy: {ko: 흐린 날, adj: 흐린, prompt: on a cloudy overcast day}
+    rainy: {ko: 비 오는 날, adj: 비 오는, prompt: on a rainy day}
+    snowy: {ko: 눈 오는 날, adj: 눈 오는, prompt: on a snowy day}
+    foggy: {ko: 안개 낀 날, adj: 안개 낀, prompt: on a foggy day}
+
+objects:  # "a photo of {prompt}." (사물 + 행동). person: true는 사람이 보일 때만 라벨로 붙인다(encoder.people)
+  umbrella: {ko: 우산, prompt: an umbrella}
+  coffee: {ko: 커피, prompt: a cup of coffee}
+  drink: {ko: 음료, prompt: a glass of a cold drink}
+  food: {ko: 음식, prompt: a plate of food}
+  dessert: {ko: 디저트, prompt: a dessert or a cake}
+  book: {ko: 책, prompt: a book}
+  laptop: {ko: 노트북, prompt: a laptop computer}
+  phone: {ko: 휴대폰, prompt: a smartphone}
+  cat: {ko: 고양이, prompt: a cat}
+  dog: {ko: 강아지, prompt: a dog}
+  bird: {ko: 새, prompt: a bird}
+  # 1.0.0: 동물이 셋뿐이라 곰·거위 무리가 "사람들"로 잡히던 문제 보완. not_with: 이 라벨이 함께 있으면 붙이지 않음(회·고기 사진)
+  waterfowl: {ko: 물새, prompt: "ducks, geese or swans"}
+  fish: {ko: 물고기, prompt: fish swimming in water, not_with: [food]}
+  horse: {ko: 말, prompt: a horse}
+  farm_animal: {ko: 가축, prompt: "cows, sheep or goats on a farm", not_with: [food]}
+  deer: {ko: 사슴, prompt: a deer}
+  small_animal: {ko: 작은 동물, prompt: a squirrel or a rabbit}
+  wild_animal: {ko: 야생 동물, prompt: a bear or another wild animal}
+  insect: {ko: 곤충, prompt: a butterfly or an insect}
+  flower: {ko: 꽃, prompt: flowers}
+  tree: {ko: 나무, prompt: a tree}
+  potted_plant: {ko: 화분, prompt: a potted plant}
+  fallen_leaves: {ko: 낙엽, prompt: fallen leaves}
+  clouds: {ko: 구름, prompt: clouds in the sky}
+  sun: {ko: 해, prompt: the sun}
+  moon: {ko: 달, prompt: the moon}
+  streetlight: {ko: 가로등, prompt: a streetlight}
+  neon_sign: {ko: 네온사인, prompt: a glowing neon sign}
+  string_lights: {ko: 불빛, prompt: warm string lights}
+  candle: {ko: 촛불, prompt: a lit candle}
+  window: {ko: 창문, prompt: a window}
+  door: {ko: 문, prompt: a door}
+  chair: {ko: 의자, prompt: a chair}
+  bench: {ko: 벤치, prompt: a bench}
+  table: {ko: 테이블, prompt: a table}
+  bed: {ko: 침대, prompt: a bed}
+  bicycle: {ko: 자전거, prompt: a bicycle}
+  car: {ko: 자동차, prompt: a car}
+  bus: {ko: 버스, prompt: a bus}
+  train: {ko: 열차, prompt: a train}
+  road: {ko: 도로, prompt: a road}
+  building: {ko: 건물, prompt: a building}
+  bridge: {ko: 다리, prompt: a bridge}
+  water: {ko: 물, prompt: water}
+  waves: {ko: 파도, prompt: ocean waves}
+  puddle: {ko: 물웅덩이, prompt: a puddle reflecting light}
+  snow: {ko: 눈, prompt: snow on the ground}
+  shoes: {ko: 신발, prompt: shoes}
+  bag: {ko: 가방, prompt: a bag}
+  hand: {ko: 손, prompt: a hand}
+  shadow: {ko: 그림자, prompt: a long shadow}
+  mirror: {ko: 거울, prompt: a mirror}
+  person: {ko: 사람, prompt: a person, person: true}
+  crowd: {ko: 사람들, prompt: a crowd of people, person: true}
+  walking: {ko: 걷는 사람, prompt: a person walking, person: true}
+  sitting: {ko: 앉아 있는 사람, prompt: a person sitting, person: true}
+  running: {ko: 달리는 사람, prompt: a person running, person: true}
+  eating: {ko: 식사하는 모습, prompt: people eating a meal, person: true}
+  reading: {ko: 책 읽는 모습, prompt: a person reading, person: true}
+  cycling: {ko: 자전거 타는 사람, prompt: a person riding a bicycle, person: true}
+  sleeping: {ko: 잠든 모습, prompt: someone sleeping, person: true}
+
+# 설명 문장용 상위 묶음. 구체적인 공통 사물이 없을 때, 두 사진 모두 묶음 확률 합이 충분하면 묶음 이름으로 말한다
+# (예: 커피 vs 맥주 → "음료", 곰 vs 거위 → "동물"). 프롬프트가 아니라서 벡터에는 영향 없음.
+object_groups:
+  beverage: {ko: 음료, members: [coffee, drink]}
+  animal: {ko: 동물, members: [cat, dog, bird, waterfowl, fish, horse, farm_animal, deer, small_animal, wild_animal, insect]}
+  sweets: {ko: 먹을거리, members: [food, dessert]}
+  lights: {ko: 불빛, members: [streetlight, neon_sign, string_lights, candle]}
+  vehicle: {ko: 탈것, members: [bicycle, car, bus, train]}
+  people: {ko: 사람들, members: [person, crowd, walking, sitting, running, eating, reading, cycling], person: true}
+
+moods:  # "{prompt}" 그대로 사용. pred·conj는 설명 문장용 서술형·연결형
+  calm: {ko: 차분한, pred: 차분해요, conj: 차분하고, prompt: a calm and peaceful photo}
+  warm: {ko: 따뜻한, pred: 따뜻해요, conj: 따뜻하고, prompt: a warm and cozy photo}
+  lonely: {ko: 쓸쓸한, pred: 쓸쓸해요, conj: 쓸쓸하고, prompt: a lonely and melancholic photo}
+  lively: {ko: 활기찬, pred: 활기차요, conj: 활기차고, prompt: a lively and energetic photo}
+  nostalgic: {ko: 그리운, pred: 그리워요, conj: 그립고, prompt: a nostalgic photo}
+  dreamy: {ko: 몽환적인, pred: 몽환적이에요, conj: 몽환적이고, prompt: a dreamy and hazy photo}
+  cheerful: {ko: 즐거운, pred: 즐거워요, conj: 즐겁고, prompt: a cheerful and happy photo}
+  gloomy: {ko: 우울한, pred: 우울해요, conj: 우울하고, prompt: a gloomy and dark photo}
+  fresh: {ko: 상쾌한, pred: 상쾌해요, conj: 상쾌하고, prompt: a fresh and refreshing photo}
+  romantic: {ko: 낭만적인, pred: 낭만적이에요, conj: 낭만적이고, prompt: a romantic photo}
+
+# AI 순간 제목 템플릿. 슬롯이 모두 채워지는 템플릿 중 슬롯이 2개 이상인 것을 우선해 photo_id 해시로 하나 고른다.
+titles:
+  - "{weather} {place}의 {object}"
+  - "{time} {place}의 {object}"
+  - "{mood} {place}의 {time}"
+  - "{place}에서 만난 {object}"
+  - "{mood} {time}의 {object}"
+  - "{mood} {place}"
+  - "{time}의 {object}"
+  - "{mood} 순간"
+  - "오늘의 순간"
