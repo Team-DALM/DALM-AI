@@ -1,0 +1,43 @@
+# 스텁 워커 설정.
+# 실제 모델 없이 계약 형식의 "결정적" 가짜 응답을 낸다. 같은 요청에는 항상 같은 결과(멱등).
+# Backend와 합의가 끝나면 celery 항목과 encoder.dims만 바꾸면 된다.
+
+celery:
+  queue: ai
+  task_names:
+    validate_photo: ai.validate_photo
+    extract_features: ai.extract_features
+    rerank_candidates: ai.rerank_candidates
+  result_expires_s: 86400
+
+models:
+  validator: {name: parallel-validator, version: 0.0.0-stub}
+  encoder: {name: parallel-encoder, version: 0.0.0-stub}
+  reranker: {name: parallel-reranker, version: 0.0.0-stub}
+
+encoder:
+  # 실제 모델(configs/v0.yaml encoder.dims, encoder 1.0.0)과 같은 차원. Backend pgvector 컬럼 정의에 쓴다.
+  dims:
+    scene: 1792
+    object_action: 61
+    composition: 108
+    color: 72
+    mood: 10
+
+validate:
+  delay_ms: 0          # 처리 지연 흉내(Flutter 로딩 화면 확인용)
+  reject_ratio: 0.0    # photo_id 해시 기준으로 이 비율만큼 거절
+  fail_ratio: 0.0      # photo_id 해시 기준으로 이 비율만큼 실패(예외)
+  overrides: {}        # photo_id: PASS | FAIL | <거절 코드>
+
+extract:
+  delay_ms: 0
+  fail_ratio: 0.0
+  overrides: {}        # photo_id: FAIL
+
+rerank:
+  delay_ms: 0
+  weights: {scene: 0.2, object_action: 0.2, composition: 0.2, color: 0.2, mood: 0.2}
+  scene_min: 0.45              # scene 점수가 이보다 낮으면 후보 제외
+  score_range: [0.40, 0.95]    # 요소별 가짜 점수 범위
+  factor_min_score: 0.6        # 3번째 설명 요소는 이 점수 이상일 때만 포함
