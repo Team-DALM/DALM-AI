@@ -1,0 +1,16 @@
+# 로컬 연동용: Redis + 스텁 워커.
+# Backend가 같은 Redis를 쓰면 바로 send_task로 호출할 수 있다.
+services:
+  redis:
+    image: redis:7-alpine
+    ports: ["6379:6379"]
+
+  worker:
+    build: .
+    depends_on: [redis]
+    environment:
+      DALM_BROKER_URL: redis://redis:6379/0
+      DALM_RESULT_BACKEND: redis://redis:6379/1
+    volumes:
+      # 설정만 바꿔 재시작하면 거절·장애 비율을 조정할 수 있다.
+      - ./configs:/app/configs:ro
