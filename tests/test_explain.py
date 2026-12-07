@@ -73,7 +73,8 @@ def test_vlm_sentence_is_returned_and_cached(cfg):
 @pytest.mark.parametrize("sentence", [
     "두 사진 모두 차분한 분위기를 자아내요.",            # 뻔한 표현
     "두 사진 모두 식당에서 찍은 음식이 보입니다.",        # 해요체 아님
-    "사진 속 하늘이 닮았어요.",                          # 시작 형식
+    "서로 다른 곳에서 같은 노을을 바라봤어요.",          # v3: 반복되던 시작 문구 금지
+    "두 사람의 인연처럼 하늘이 닮았어요.",                # 과한 표현
     "두 사진 모두 " + "아주 " * 20 + "닮았어요.",          # 너무 김
 ])
 def test_invalid_reply_falls_back_to_template(cfg, sentence):

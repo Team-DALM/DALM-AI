@@ -12,6 +12,9 @@
 #     팀 일상 사진 오차단 0 유지.
 #   encoder 1.1.0 (12/07) 사진별 attributes.warm_light(따뜻한 빛 0~1) 추가. 벡터는 그대로라 minor.
 #   summarizer 0.1.0 (12/07) 한 달 요약 작업 ai.summarize_moments 추가(템플릿, 라벨 집계).
+#   explainer 0.2.0 (12/08) 지시문 v3 "감각 묘사 + 두 사람"(예: "저녁 어스름이 감싼 하늘을 두 사람 모두 바라봤어요.").
+#     팀 사진 30쌍 후보 8종 블라인드 비교(채점 gemini-3.8-flash)에서 감성 2.4 → 3.3, 사실 오류 없음 27/30 유지.
+#     "두 사진 모두"로 시작하지 않아도 되도록 응답 검사 변경. 문장 캐시 키에 minor 버전 포함(v2 문장 재사용 안 함).
 #   explainer 0.1.0 (12/08) 매칭 확정 쌍의 닮은 이유 문장 ai.explain_match 추가(Gemini VLM, 지시문 v2, 실패 시 템플릿).
 #   reranker 0.3.0 (11/29) 새 scene 벡터에 맞춰 cosine_range.scene 재보정. 점수 변환을 상한에서 자르지 않는 형태로
 #     바꿈(후보가 많으면 상위 후보가 모두 1.0이 되던 문제). 가중치를 TLL 학습·탐색으로 정함: 동일 가중이 TLL 얼굴 없는 쌍
@@ -21,6 +24,8 @@
 #     모델 결과와 무관해 버전 그대로.
 #   (워커) 12/08 재정렬 점수·설명 문장을 Backend와 같이 쓰는 패키지(packages/dalm-scoring)로 옮김. 점수는 내적 합산을
 #     정확히(fsum) 해 소수 5자리 반올림이 일부 쌍에서 1e-5 달라짐, 동점은 photo_id 순. 팀 사진 3,540쌍 설명·요소 동일.
+#   (워커) 12/08 매칭 설명 작업(/internal/v1/match-explanations) 처리 추가. Gemini 시간 초과·오류는 VLM_UNAVAILABLE로
+#     재시도, 템플릿 대체는 result(source TEMPLATE). Backend 라벨로 공통 라벨 힌트를 만듦. 모델 결과와 무관해 버전 그대로.
 
 mode: model
 
@@ -39,7 +44,7 @@ models:
   encoder: {name: parallel-encoder, version: 1.1.0}
   reranker: {name: parallel-reranker, version: 0.3.1}
   summarizer: {name: parallel-summarizer, version: 0.1.0}
-  explainer: {name: parallel-explainer, version: 0.1.0}
+  explainer: {name: parallel-explainer, version: 0.2.0}
 
 runtime:
   device: cpu          # cpu | mps | cuda
@@ -48,7 +53,7 @@ runtime:
   max_side: 1024       # 읽은 원본을 이 크기로 줄여 모든 처리에 쓴다
 
 http_worker:                 # Backend 내부 API 연동(python -m dalm_ai.http_worker). 주소·키는 환경변수
-  kinds: [validation, embedding]
+  kinds: [validation, embedding, explanation]   # Backend에 없는 종류는 404면 건너뜀
   poll_s: 2                  # 대기 작업이 없을 때 다시 묻는 간격
   max_backoff_s: 60          # Backend 연결 실패 시 최대 대기
   api_timeout_s: 30
@@ -211,7 +216,7 @@ explainer:
   provider: gemini
   model: gemini-3.5-flash-lite      # 한 번 약 1.25원(입력 약 2,500토큰), 응답 약 1.5초 (2026-12 측정)
   thinking: {thinking_level: minimal}
-  prompt: configs/prompts/explain_match_v2.yaml
+  prompt: configs/prompts/explain_match_v3.yaml
   image_side: 768                   # 보내기 전 긴 변. 토큰 수는 크기와 무관하게 사진당 약 1,100
   max_output_tokens: 300
   timeout_s: 5

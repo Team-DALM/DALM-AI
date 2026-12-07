@@ -17,7 +17,7 @@ models:
   encoder: {name: parallel-encoder, version: 0.0.0-stub}
   reranker: {name: parallel-reranker, version: 0.0.0-stub}
   summarizer: {name: parallel-summarizer, version: 0.1.0}   # 요약은 스텁도 실제 구현(라벨 집계라 모델이 필요 없음)
-  explainer: {name: parallel-explainer, version: 0.1.0}
+  explainer: {name: parallel-explainer, version: 0.2.0}
 
 encoder:
   # 실제 모델(configs/v0.yaml encoder.dims, encoder 1.1.0)과 같은 차원. Backend pgvector 컬럼 정의에 쓴다.
@@ -62,7 +62,7 @@ explainer:
   provider: gemini
   model: gemini-3.5-flash-lite      # 한 번 약 1.25원(입력 약 2,500토큰), 응답 약 1.5초 (2026-12 측정)
   thinking: {thinking_level: minimal}
-  prompt: configs/prompts/explain_match_v2.yaml
+  prompt: configs/prompts/explain_match_v3.yaml
   image_side: 768                   # 보내기 전 긴 변. 토큰 수는 크기와 무관하게 사진당 약 1,100
   max_output_tokens: 300
   timeout_s: 5
@@ -70,7 +70,7 @@ explainer:
   cache_ttl_s: 2592000              # 같은 쌍의 VLM 문장 보관 30일
 
 http_worker:                 # Backend 내부 API 연동(python -m dalm_ai.http_worker). 주소·키는 환경변수
-  kinds: [validation, embedding]
+  kinds: [validation, embedding, explanation]   # Backend에 없는 종류는 404면 건너뜀
   poll_s: 2                  # 대기 작업이 없을 때 다시 묻는 간격
   max_backoff_s: 60          # Backend 연결 실패 시 최대 대기
   api_timeout_s: 30

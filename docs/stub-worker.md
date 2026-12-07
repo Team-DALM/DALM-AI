@@ -4,8 +4,8 @@
 
 DALM-Backend의 내부 API 계약(`app/ai_validation_worker.py`, `app/ai_embedding_worker.py`와 같음)에 그대로 붙습니다. Backend의 mock 워커 대신 이 워커를 띄우면 됩니다.
 
-1. `POST /internal/v1/photo-validations/claim`, `/internal/v1/photo-embeddings/claim`으로 작업을 가져갑니다(`X-DALM-Internal-Key`).
-2. 작업의 `image_url`(서명 주소)에서 사진을 받습니다. 워커는 저장소 키를 갖지 않고, 내부 키 헤더는 사진 주소로 보내지 않습니다.
+1. `POST /internal/v1/photo-validations/claim`, `/internal/v1/photo-embeddings/claim`, `/internal/v1/match-explanations/claim`으로 작업을 가져갑니다(`X-DALM-Internal-Key`). claim이 404면 Backend에 그 작업이 아직 없는 것으로 보고 그 종류만 건너뜁니다.
+2. 작업의 `image_url`(매칭 설명은 `source_image_url`·`candidate_image_url`, 서명 주소)에서 사진을 받습니다. 워커는 저장소 키를 갖지 않고, 내부 키 헤더는 사진 주소로 보내지 않습니다.
 3. 결과는 `.../{job_id}/result`, AI 장애는 `.../{job_id}/failure`로 보냅니다. 재시도 횟수·간격은 Backend 설정을 따릅니다.
 
 | 실패 코드 | `retryable` | 상황 |
@@ -13,10 +13,31 @@ DALM-Backend의 내부 API 계약(`app/ai_validation_worker.py`, `app/ai_embeddi
 | `IMAGE_DOWNLOAD_FAILED` | true | 서명 주소 만료(403)·네트워크·5xx. 다시 claim하면 새 주소가 나옴 |
 | `INVALID_IMAGE` | false | 사진이 아님, 빈 파일, 30MiB 초과 |
 | `AI_PROCESSING_ERROR` | true | 모델 오류. 거절 코드로 바꾸지 않음 |
+| `VLM_UNAVAILABLE` | true | 매칭 설명: Gemini 시간 초과·오류. 매칭 때 저장한 템플릿 문장은 그대로 |
 
 - 결과를 보냈는데 409(작업 권한 만료·이미 완료)면 넘어갑니다. 결과는 결정적이라 중복 처리돼도 같습니다.
 - 임베딩 결과에는 `ai_title`, 벡터 5종, `labels`와 함께 `attributes`(`warm_light`)가 들어갑니다. 지금 Backend 스키마에는 없어서 무시되고, `PhotoEmbeddingResultRequest`에 `attributes: dict[str, float]`를 추가하면 바로 받을 수 있습니다.
 - 벡터 차원: scene 1792, object_action 61, composition 108, color 72, mood 10. 모두 L2 정규화.
+
+### 매칭 설명 작업 (`/internal/v1/match-explanations`)
+
+AI 벡터로 매칭이 확정되면 Backend가 같은 트랜잭션에서 작업을 만들고, 워커가 두 사진을 VLM에 보내 닮은 이유 문장을 다시 씁니다.
+
+claim 응답의 `job`:
+```json
+{"job_id": "uuid", "match_id": "uuid", "source_photo_id": "uuid", "candidate_photo_id": "uuid",
+ "source_image_url": "https://...", "candidate_image_url": "https://...",
+ "explanation": "매칭 때 저장한 템플릿 문장", "source_labels": {...}, "candidate_labels": {...}, "attempt": 1}
+```
+result 요청:
+```json
+{"worker_id": "...", "explanation": "검은 바위에 부서지는 푸른 바다를 둘 다 바라봤어요.", "source": "VLM",
+ "fallback_reason": null, "llm_model": "gemini-3.5-flash-lite", "model_name": "parallel-explainer", "model_version": "0.2.0"}
+```
+- `source`가 `VLM`일 때만 `matches.explanation`을 바꿉니다. `TEMPLATE`(꺼짐·키 없음·하루 상한·형식 검사 실패)이면 작업만 끝내고 기존 문장을 둡니다.
+- Gemini 시간 초과·오류는 result 대신 failure(`VLM_UNAVAILABLE`, 재시도)로 보냅니다.
+- 사진이 삭제된 매칭은 Backend가 claim 단계에서 작업을 끝내 외부로 보내지 않습니다.
+- `labels`는 워커 특징 저장소에 없을 때(재시작 후) 공통 라벨 힌트로 씁니다.
 
 | 환경변수 | 내용 |
 | --- | --- |
@@ -32,7 +53,7 @@ DALM_API_BASE_URL=http://localhost:8000 DALM_INTERNAL_API_KEY=... DALM_CONFIG=co
 ```
 Docker로는 `docker compose up -d --build`(스텁), `DALM_WORKER_CONFIG=/app/configs/v0.yaml docker compose up -d --build`(모델).
 
-아래는 Celery로 직접 부르는 작업 5종의 형식입니다. 내부 API 워커도 같은 함수를 쓰므로 결과 형식은 같습니다. `summarize_moments`, `explain_match`, `rerank_candidates`는 아직 Backend 연동 지점이 없습니다.
+아래는 Celery로 직접 부르는 작업 5종의 형식입니다. 내부 API 워커도 같은 함수를 쓰므로 결과 형식은 같습니다. `summarize_moments`는 아직 Backend 연동 지점이 없고, `rerank_candidates`는 Backend가 `dalm-scoring` 패키지로 직접 계산합니다.
 
 ---
 
@@ -190,8 +211,8 @@ extract:
 응답:
 ```json
 {"match_id": "uuid", "source_photo_id": "photo-a", "candidate_photo_id": "photo-b",
- "explanation": "두 사진 모두 검은색 철판에 음식이 가득 담겨 있어요.", "source": "VLM", "fallback_reason": null,
- "llm_model": "gemini-3.5-flash-lite", "model_name": "parallel-explainer", "model_version": "0.1.0"}
+ "explanation": "까만 무쇠 철판에 담긴 음식을 두 사람 모두 마주했어요.", "source": "VLM", "fallback_reason": null,
+ "llm_model": "gemini-3.5-flash-lite", "model_name": "parallel-explainer", "model_version": "0.2.0"}
 ```
 
 - **실패해도 작업은 성공으로 끝납니다.** VLM 문장을 못 받으면 `source: "TEMPLATE"`와 넘겨준 템플릿 문장이 옵니다. `fallback_reason`: `disabled`(꺼짐, 스텁 기본값) · `no_api_key` · `daily_limit`(하루 상한) · `timeout`(5초) · `error` · `invalid`(형식 검사 실패).
@@ -216,4 +237,4 @@ AI 응답 중 DB 명세에 아직 자리가 없는 값입니다. 이름은 바�
 1. **재정렬 점수 → `packages/dalm-scoring`**: Backend `app/match_ranking.py`는 원시 코사인에 자체 가중치를 씁니다. 우리 벡터는 무작위 쌍도 코사인이 높아(예: 사물 0.31~0.95) 그 기준이면 거의 다 매칭됩니다. 워커 재정렬과 **같은 구현**을 의존성 없는 패키지로 떼어 냈습니다(후보 50개 약 5ms). Backend는 `dalm-scoring @ git+https://github.com/Team-DALM/DALM-AI@<커밋>#subdirectory=packages/dalm-scoring`을 설치하고, AI 모델 벡터(`model_name`이 `parallel-encoder`)일 때만 `scorer.rank()`·`is_match()`를 쓰면 됩니다(mock 벡터는 기존 계산 유지). 사용법은 `packages/dalm-scoring/README.md`. 가중치·기준을 바꾸면 `scripts/export_scoring.py`로 `scoring.json`을 다시 만들고 패키지 버전 = reranker 버전으로 올립니다.
 2. **`attributes`**: `PhotoEmbeddingResultRequest`와 `photo_embeddings`에 `attributes` 추가.
 3. **나의 시선**: `summary_text`에 영어 코드가 그대로 들어갑니다(`'sky_view' 장면`). `docs/labels-ko.json`으로 한국어 표시.
-4. **닮은 이유 문장**: 매칭 확정 시 작업을 만들어 같은 claim 방식(두 사진의 `image_url` 포함)으로 넘기면 워커가 `explain_match`로 처리.
+4. **닮은 이유 문장**: 워커는 위 `/internal/v1/match-explanations` 계약으로 처리합니다. Backend에 작업 테이블(`match_explanation_jobs`)과 내부 API 3개가 필요합니다.

@@ -23,14 +23,15 @@ from PIL import Image
 
 from dalm_ai.config import REPO_ROOT
 from dalm_ai.model.image_io import load_image
-from dalm_ai.model.store import MemoryFeatureStore, RedisFeatureStore, _major, store_backend
+from dalm_ai.model.store import MemoryFeatureStore, RedisFeatureStore, store_backend
 from dalm_ai.model.text import GENERIC_EXPLANATION
 
 log = logging.getLogger(__name__)
 
 FACTOR_KO = {"scene": "장면", "object_action": "사물", "composition": "구도", "color": "색감", "mood": "분위기"}
 DEFAULT_TEMPLATE = "두 사진이 담은 장면이 닮았어요."
-REQUIRED = ("match_id", "source_photo_id", "candidate_photo_id", "source_storage_key", "candidate_storage_key")
+REQUIRED = ("match_id", "source_photo_id", "candidate_photo_id")
+# 사진은 storage_key(로컬·Celery) 또는 source_image/candidate_image(HTTP 워커가 image_url에서 받아 둔 PIL 이미지)
 
 
 # ---------------------------------------------------------------- 저장·상한
@@ -59,13 +60,13 @@ _state: dict = {}
 
 
 def _cache_and_counter(cfg: dict):
-    """특징 저장소와 같은 Redis(또는 메모리)를 쓴다. 키 공간은 explainer 이름·major 버전으로 나눈다."""
+    """특징 저장소와 같은 Redis(또는 메모리)를 쓴다. 키 공간은 explainer 이름·major.minor 버전으로 나눈다(지시문이 바뀌면 문장도 새로)."""
     if "cache" not in _state:
         m = cfg["models"]["explainer"]
         if store_backend(cfg) == "redis":
             import redis
             client = redis.Redis.from_url(os.environ.get("DALM_FEATURE_STORE_URL", "redis://localhost:6379/2"))
-            ns = f"dalm:explain:{m['name']}:v{_major(m['version'])}"
+            ns = f"dalm:explain:{m['name']}:v{'.'.join(m['version'].split('.')[:2])}"
             _state["cache"] = RedisFeatureStore("unused", ns, cfg["explainer"]["cache_ttl_s"], client=client)
             _state["counter"] = RedisCounter(client)
         else:
@@ -85,7 +86,20 @@ def _prompt(cfg: dict) -> dict:
 
 # ---------------------------------------------------------------- 템플릿(대체 문장)과 공통 라벨
 
-def _template_and_hints(payload: dict, engine) -> tuple[str, dict]:
+def _vocab(cfg: dict, engine):
+    """라벨 코드 → 한국어. 엔진이 없어도(스텁) 설정의 어휘 파일로."""
+    if engine is not None:
+        return engine.vocab
+    path = cfg.get("encoder", {}).get("vocab") or cfg.get("summary", {}).get("vocab")
+    if not path:
+        return None
+    if f"vocab:{path}" not in _state:
+        from dalm_ai.model.text import Vocab
+        _state[f"vocab:{path}"] = Vocab(path)
+    return _state[f"vocab:{path}"]
+
+
+def _template_and_hints(payload: dict, engine, cfg: dict | None = None) -> tuple[str, dict]:
     """대체할 템플릿 문장과 VLM에 줄 참고 공통점. 재정렬 결과를 Backend가 넘겨주면 그걸 쓰고,
     아니면(모델 모드에서) 워커 특징 저장소로 다시 만든다."""
     factors = list(payload.get("explanation_factors") or [])
@@ -96,6 +110,14 @@ def _template_and_hints(payload: dict, engine) -> tuple[str, dict]:
     a = b = None
     if engine is not None:
         a, b = engine.store.get(payload["source_photo_id"]), engine.store.get(payload["candidate_photo_id"])
+    if not (a and b) and payload.get("source_labels") and payload.get("candidate_labels"):
+        # 워커 특징 저장소에 없으면(재시작·다른 워커) Backend가 넘긴 DB 라벨의 교집합을 참고로 준다
+        la, lb = payload["source_labels"], payload["candidate_labels"]
+        vocab = _vocab(cfg or {}, engine)
+        name = (lambda c: vocab.ko(c) if c in vocab.entry else c) if vocab else (lambda c: c)
+        for k, src in (("scene", "scene"), ("objects", "objects"), ("mood", "mood")):
+            common = [c for c in (la.get(src) or []) if c in (lb.get(src) or [])]
+            hints[k] = ", ".join(name(c) for c in common) or "없음"
     if a and b:
         v = engine.vocab
         common = engine.common_labels(a, b)
@@ -114,8 +136,9 @@ def _template_and_hints(payload: dict, engine) -> tuple[str, dict]:
 
 # ---------------------------------------------------------------- VLM 호출
 
-def _jpeg(storage_key: str, cfg: dict) -> bytes:
-    img = load_image(storage_key, cfg)
+def _jpeg(src, cfg: dict) -> bytes:
+    """src: storage_key(로컬) 또는 이미 받아 둔 PIL 이미지."""
+    img = src.copy() if isinstance(src, Image.Image) else load_image(src, cfg)
     side = cfg["explainer"]["image_side"]
     img.thumbnail((side, side), Image.BICUBIC)
     buf = io.BytesIO()
@@ -157,6 +180,8 @@ def _valid(sentence: str, check: dict) -> bool:
 
 def explain_match(payload: dict, cfg: dict, engine=None, client=None, cache=None, counter=None) -> dict:
     missing = [k for k in REQUIRED if k not in payload]
+    missing += [f"{s}_storage_key" for s in ("source", "candidate")
+                if f"{s}_storage_key" not in payload and payload.get(f"{s}_image") is None]
     if missing:
         raise ValueError(f"필수 필드 누락: {missing}")
     ecfg = cfg["explainer"]
@@ -176,7 +201,7 @@ def explain_match(payload: dict, cfg: dict, engine=None, client=None, cache=None
     if hit:
         return result(hit["explanation"], "VLM")
 
-    template, hints = _template_and_hints(payload, engine)
+    template, hints = _template_and_hints(payload, engine, cfg)
     if not ecfg["enabled"]:
         return result(template, "TEMPLATE", "disabled")
     client = client or _client(cfg)
@@ -186,7 +211,8 @@ def explain_match(payload: dict, cfg: dict, engine=None, client=None, cache=None
         return result(template, "TEMPLATE", "daily_limit")
 
     try:
-        images = [_jpeg(payload["source_storage_key"], cfg), _jpeg(payload["candidate_storage_key"], cfg)]
+        images = [_jpeg(payload[f"{s}_image"] if payload.get(f"{s}_image") is not None else payload[f"{s}_storage_key"], cfg)
+                  for s in ("source", "candidate")]
         # with 블록은 끝날 때 스레드를 기다리므로 쓰지 않는다: 시간이 넘으면 기다리지 않고 바로 템플릿으로
         pool = ThreadPoolExecutor(max_workers=1)
         try:

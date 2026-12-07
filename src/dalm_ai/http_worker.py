@@ -34,7 +34,23 @@ from dalm_ai.model.image_io import ImageDownloadError, InvalidImage, download_im
 
 log = logging.getLogger("dalm_ai.http_worker")
 
-PATHS = {"validation": "/internal/v1/photo-validations", "embedding": "/internal/v1/photo-embeddings"}
+PATHS = {"validation": "/internal/v1/photo-validations", "embedding": "/internal/v1/photo-embeddings",
+         "explanation": "/internal/v1/match-explanations"}
+# 작업마다 내려받을 사진: payload 키 → claim 응답의 주소 필드
+IMAGES = {"validation": {"image": "image_url"}, "embedding": {"image": "image_url"},
+          "explanation": {"source_image": "source_image_url", "candidate_image": "candidate_image_url"}}
+# VLM이 일시적으로 안 될 때(시간 초과·API 오류)는 템플릿을 확정하지 않고 재시도한다
+RETRY_FALLBACKS = {"timeout", "error"}
+
+
+class RetryLater(Exception):
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+
+
+class Unsupported(Exception):
+    """Backend에 아직 없는 작업 종류(예: 배포 순서상 match-explanations가 먼저 없을 때)."""
 
 
 class LeaseLost(Exception):
@@ -54,7 +70,10 @@ class BackendClient:
                                           follow_redirects=True, transport=transport)
 
     def claim(self, kind: str) -> dict | None:
+        """대기 작업 하나. Backend에 이 작업 종류가 아직 없으면(404) Unsupported."""
         r = self.http.post(f"{PATHS[kind]}/claim", json={"worker_id": self.worker_id})
+        if r.status_code in (404, 405):
+            raise Unsupported(kind)
         r.raise_for_status()
         return r.json()["data"]["job"]
 
@@ -79,23 +98,41 @@ class BackendClient:
 
 # ---------------------------------------------------------------- 작업 → 결과 본문
 
-def validation_body(job: dict, image, cfg: dict, impl) -> dict:
+def validation_body(job: dict, images: dict, cfg: dict, impl) -> dict:
     started = time.perf_counter()
     res = impl.validate_photo({"job_id": job["job_id"], "photo_id": job["photo_id"],
-                               "storage_key": job.get("storage_key"), "checks": job["checks"], "image": image}, cfg)
+                               "storage_key": job.get("storage_key"), "checks": job["checks"],
+                               "image": images["image"]}, cfg)
     return {"status": res["status"], "scores": res.get("scores"), "rejection_code": res.get("rejection_code"),
             "model_name": res["model_name"], "model_version": res["model_version"],
             "processing_time_ms": int(res.get("processing_time_ms") or (time.perf_counter() - started) * 1000)}
 
 
-def embedding_body(job: dict, image, cfg: dict, impl) -> dict:
-    res = impl.extract_features({"photo_id": job["photo_id"], "image": image}, cfg)
+def embedding_body(job: dict, images: dict, cfg: dict, impl) -> dict:
+    res = impl.extract_features({"photo_id": job["photo_id"], "image": images["image"]}, cfg)
     return {"ai_title": res.get("ai_title"), **res["vectors"], "labels": res.get("labels", {}),
             "attributes": res.get("attributes", {}),  # Backend 컬럼이 생기기 전까지는 무시된다
             "model_name": res["model_name"], "model_version": res["model_version"]}
 
 
-BUILDERS = {"validation": validation_body, "embedding": embedding_body}
+def explanation_body(job: dict, images: dict, cfg: dict, impl) -> dict:
+    """매칭 확정 쌍의 닮은 이유 문장(VLM). 템플릿으로 끝나도 결과로 보내고(Backend는 source가 VLM일 때만 교체),
+    시간 초과·API 오류는 재시도한다."""
+    from dalm_ai import explain
+
+    eng = impl.engine(cfg) if cfg.get("mode") == "model" and hasattr(impl, "engine") else None
+    res = explain.explain_match({
+        "match_id": job["match_id"], "source_photo_id": job["source_photo_id"],
+        "candidate_photo_id": job["candidate_photo_id"], **images,
+        "explanation": job.get("explanation"), "explanation_factors": job.get("explanation_factors"),
+        "source_labels": job.get("source_labels"), "candidate_labels": job.get("candidate_labels"),
+    }, cfg, engine=eng)
+    if res["fallback_reason"] in RETRY_FALLBACKS:
+        raise RetryLater("VLM_UNAVAILABLE", f"VLM {res['fallback_reason']}")
+    return {k: res[k] for k in ("explanation", "source", "fallback_reason", "llm_model", "model_name", "model_version")}
+
+
+BUILDERS = {"validation": validation_body, "embedding": embedding_body, "explanation": explanation_body}
 
 
 def process(client: BackendClient, kind: str, job: dict, cfg: dict, impl, download=download_image) -> str:
@@ -104,9 +141,14 @@ def process(client: BackendClient, kind: str, job: dict, cfg: dict, impl, downlo
     hcfg = cfg.get("http_worker", {})
     try:
         try:
-            image = download(job["image_url"], client=client.download_http, timeout_s=hcfg.get("download_timeout_s", 20),
-                             max_bytes=hcfg.get("max_image_bytes", 30 * 1024 * 1024))
-            body = BUILDERS[kind](job, image, cfg, impl)
+            images = {key: download(job[field], client=client.download_http,
+                                    timeout_s=hcfg.get("download_timeout_s", 20),
+                                    max_bytes=hcfg.get("max_image_bytes", 30 * 1024 * 1024))
+                      for key, field in IMAGES[kind].items()}
+            body = BUILDERS[kind](job, images, cfg, impl)
+        except RetryLater as e:
+            client.failure(kind, job_id, e.code, str(e), retryable=True)
+            return "failure"
         except ImageDownloadError as e:
             client.failure(kind, job_id, "IMAGE_DOWNLOAD_FAILED", str(e), retryable=True)
             return "failure"
@@ -118,19 +160,31 @@ def process(client: BackendClient, kind: str, job: dict, cfg: dict, impl, downlo
             client.failure(kind, job_id, "AI_PROCESSING_ERROR", f"{type(e).__name__}: {e}", retryable=True)
             return "failure"
         data = client.result(kind, job_id, body)
-        log.info("%s job=%s photo=%s → %s %s", kind, job_id, job["photo_id"],
-                 body.get("status") or "OK", body.get("rejection_code") or data.get("match_id") or "")
+        log.info("%s job=%s %s → %s %s", kind, job_id, job.get("photo_id") or job.get("match_id"),
+                 body.get("status") or body.get("source") or "OK",
+                 body.get("rejection_code") or body.get("explanation") or data.get("match_id") or "")
         return "result"
     except LeaseLost as e:
         log.warning("%s job=%s 작업 권한 없음(409), 넘어감: %s", kind, job_id, e)
         return "lost"
 
 
-def run_once(client: BackendClient, cfg: dict, impl, kinds=("validation", "embedding")) -> int:
-    """종류마다 작업을 하나씩 가져가 처리한다. 처리한 개수를 돌려준다(0이면 대기 작업 없음)."""
+_unsupported: set[str] = set()
+
+
+def run_once(client: BackendClient, cfg: dict, impl, kinds=("validation", "embedding", "explanation")) -> int:
+    """종류마다 작업을 하나씩 가져가 처리한다. 처리한 개수를 돌려준다(0이면 대기 작업 없음).
+    Backend에 없는 작업 종류는 경고 한 번 남기고 건너뛴다(나머지 작업은 계속)."""
     done = 0
     for kind in kinds:
-        job = client.claim(kind)
+        if kind in _unsupported:
+            continue
+        try:
+            job = client.claim(kind)
+        except Unsupported:
+            log.warning("Backend에 %s 작업 API가 없어 건너뜀(%s/claim 404)", kind, PATHS[kind])
+            _unsupported.add(kind)
+            continue
         if job:
             process(client, kind, job, cfg, impl)
             done += 1
@@ -162,7 +216,7 @@ def main(argv=None):
     client = BackendClient(base_url, os.environ.get("DALM_INTERNAL_API_KEY"), worker_id[:100],
                            timeout_s=hcfg.get("api_timeout_s", 30))
     impl = _impl(cfg)
-    kinds = tuple(hcfg.get("kinds", ["validation", "embedding"]))
+    kinds = tuple(hcfg.get("kinds", ["validation", "embedding", "explanation"]))
     poll, max_backoff = hcfg.get("poll_s", 2), hcfg.get("max_backoff_s", 60)
     log.info("시작 worker_id=%s mode=%s kinds=%s api=%s", worker_id, cfg.get("mode", "stub"), kinds, base_url)
 

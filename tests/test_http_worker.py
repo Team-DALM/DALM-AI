@@ -32,8 +32,9 @@ def jpeg(seed=0) -> bytes:
 class FakeBackend:
     """대기 작업 목록과 받은 요청을 기록한다. image 응답은 photos[url]로 정한다."""
 
-    def __init__(self):
-        self.jobs = {"validation": [], "embedding": []}
+    def __init__(self, explanations=True):
+        self.jobs = {"validation": [], "embedding": [], "explanation": []}
+        self.explanations = explanations  # False면 Backend에 match-explanations API가 아직 없는 상태
         self.posts: list[tuple[str, dict, dict]] = []   # (path, body, headers)
         self.downloads: list[dict] = []                  # 다운로드 요청 헤더
         self.photos: dict[str, tuple[int, bytes]] = {}
@@ -47,6 +48,18 @@ class FakeBackend:
         self.photos[url] = (status, jpeg() if body is None else body)
         return job
 
+    def add_explanation(self, explanation="두 사진 모두 카페를 담고 있어요."):
+        job = {"job_id": str(uuid.uuid4()), "match_id": str(uuid.uuid4()), "source_photo_id": "pa",
+               "candidate_photo_id": "pb", "attempt": 1, "explanation": explanation,
+               "source_image_url": "https://bucket.s3.example.com/a.jpg?sig=1",
+               "candidate_image_url": "https://bucket.s3.example.com/b.jpg?sig=2",
+               "source_labels": {"scene": ["cafe"], "objects": ["coffee"], "mood": []},
+               "candidate_labels": {"scene": ["cafe"], "objects": ["coffee"], "mood": ["calm"]}}
+        self.jobs["explanation"].append(job)
+        for url in (job["source_image_url"], job["candidate_image_url"]):
+            self.photos[url] = (200, jpeg())
+        return job
+
     def handler(self, req: httpx.Request) -> httpx.Response:
         if req.url.host == "bucket.s3.example.com" or req.url.path.startswith("/photos/"):
             self.downloads.append(dict(req.headers))
@@ -56,7 +69,10 @@ class FakeBackend:
         self.posts.append((req.url.path, body, dict(req.headers)))
         if req.headers.get("x-dalm-internal-key") != KEY:
             return httpx.Response(401)
-        kind = "validation" if "validations" in req.url.path else "embedding"
+        kind = ("validation" if "validations" in req.url.path else
+                "explanation" if "match-explanations" in req.url.path else "embedding")
+        if kind == "explanation" and not self.explanations:
+            return httpx.Response(404)
         if req.url.path.endswith("/claim"):
             job = self.jobs[kind].pop(0) if self.jobs[kind] else None
             return httpx.Response(200, json={"data": {"job": job}})
@@ -70,7 +86,9 @@ class FakeBackend:
 
 @pytest.fixture
 def backend():
-    return FakeBackend()
+    W._unsupported.clear()
+    yield FakeBackend()
+    W._unsupported.clear()
 
 
 def client(backend):
@@ -174,3 +192,74 @@ def test_model_engine_uses_downloaded_photo(backend):
     assert backend.last("/result")["model_name"] == "parallel-encoder"
     assert backend.last(f"/photo-validations/{v['job_id']}/result")["model_name"] == "parallel-validator"
     assert calls["n"] == 1
+
+
+# ---------------------------------------------------------------- 닮은 이유 문장(match-explanations)
+
+class FakeGemini:
+    def __init__(self, sentence="두 사진 모두 창가 테이블에 커피잔이 놓여 있어요.", fail=None):
+        self.calls = []
+        self.sentence, self.fail = sentence, fail
+        self.models = SimpleNamespace(generate_content=self._gen)
+
+    def _gen(self, model, contents, config):
+        self.calls.append(contents)
+        if self.fail:
+            raise self.fail
+        return SimpleNamespace(text=json.dumps({"evidence_a": "컵", "evidence_b": "컵", "sentence": self.sentence},
+                                               ensure_ascii=False), usage_metadata=None)
+
+
+@pytest.fixture
+def vlm(monkeypatch):
+    """explain_match가 가짜 Gemini를 쓰게 하고, 상태(캐시·상한)를 테스트마다 비운다."""
+    from dalm_ai import explain
+    fake = FakeGemini()
+    explain._state.clear()
+    monkeypatch.setattr(explain, "_client", lambda cfg: fake)
+    yield fake
+    explain._state.clear()
+
+
+def explain_cfg():
+    cfg = copy.deepcopy(STUB)
+    cfg["explainer"]["enabled"] = True
+    return cfg
+
+
+def test_explanation_job_sends_vlm_sentence(backend, vlm):
+    job = backend.add_explanation()
+    assert W.run_once(client(backend), explain_cfg(), stub, kinds=("explanation",)) == 1
+    body = backend.last(f"/match-explanations/{job['job_id']}/result")
+    assert body["source"] == "VLM" and body["explanation"] == vlm.sentence and body["fallback_reason"] is None
+    assert body["model_name"] == "parallel-explainer" and body["llm_model"]
+    assert len(backend.downloads) == 2 and len(vlm.calls[0]) == 3  # 두 사진 + 지시문
+    assert "카페" in vlm.calls[0][2]  # Backend가 준 DB 라벨의 공통점이 참고 힌트로 들어간다
+
+
+def test_explanation_template_result_when_disabled(backend, vlm):
+    job = backend.add_explanation()
+    W.run_once(client(backend), STUB, stub, kinds=("explanation",))  # 스텁 기본값: 꺼짐
+    body = backend.last(f"/match-explanations/{job['job_id']}/result")
+    assert body["source"] == "TEMPLATE" and body["fallback_reason"] == "disabled"
+    assert body["explanation"] == job["explanation"] and not vlm.calls
+
+
+def test_explanation_vlm_outage_is_retried(backend, vlm):
+    vlm.fail = RuntimeError("503 UNAVAILABLE")
+    job = backend.add_explanation()
+    W.run_once(client(backend), explain_cfg(), stub, kinds=("explanation",))
+    f = backend.last(f"/match-explanations/{job['job_id']}/failure")
+    assert f["error_code"] == "VLM_UNAVAILABLE" and f["retryable"] is True
+    assert not [p for p, _, _ in backend.posts if p.endswith("/result")]
+
+
+def test_backend_without_explanation_api_keeps_other_jobs_running(backend):
+    backend.explanations = False
+    v = backend.add("validation")
+    c = client(backend)
+    assert W.run_once(c, STUB, stub) == 1  # 검사는 처리, 문장 작업은 404라 건너뜀
+    assert backend.last(f"/photo-validations/{v['job_id']}/result")
+    n = len(backend.posts)
+    W.run_once(c, STUB, stub)
+    assert not [p for p, _, _ in backend.posts[n:] if "match-explanations" in p]  # 한 번 404면 다시 묻지 않음
