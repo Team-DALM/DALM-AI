@@ -7,7 +7,7 @@
 
     uv run python scripts/inspect_model.py . --root data/external/validator --out runs/validator-eval
 
-성적·폭력 이미지는 수집하지 않는다(CLAUDE.md). 실제 신분증·카드도 쓰지 않는다.
+성적·폭력 이미지는 수집하지 않는다(프로젝트 규칙). 실제 신분증·카드도 쓰지 않는다.
 """
 
 import argparse

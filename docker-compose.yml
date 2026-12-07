@@ -1,16 +1,52 @@
-# 로컬 연동용: Redis + 스텁 워커.
-# Backend가 같은 Redis를 쓰면 바로 send_task로 호출할 수 있다.
+# AI 워커 로컬 실행.
+#
+# 1) Backend 연동(기본): DALM-Backend 내부 API에서 작업을 가져가 처리한다(python -m dalm_ai.http_worker).
+#    Backend를 먼저 띄우고(localhost:8000), .env에 DALM_INTERNAL_API_KEY를 Backend와 같은 값으로 넣는다.
+#      docker compose up -d --build                                   # 스텁(가짜 결과, 빠름)
+#      DALM_WORKER_CONFIG=/app/configs/v0.yaml docker compose up -d --build   # 실제 모델(첫 실행 때 백본 수 GB)
+#
+# 2) Celery 워커(예전 방식, AI 단독 점검용): docker compose --profile celery up -d --build
+#
+# .env가 있으면 GEMINI_API_KEY 등을 워커에 넘긴다(.env.example 참고).
 services:
+  ai-worker:
+    build: .
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      DALM_CONFIG: ${DALM_WORKER_CONFIG:-/app/configs/stub.yaml}
+      DALM_API_BASE_URL: ${DALM_API_BASE_URL:-http://host.docker.internal:8000}
+      DALM_FEATURE_STORE_BACKEND: memory
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    volumes:
+      - ./configs:/app/configs:ro
+      - model-cache:/root/.cache   # 모델 모드: 백본 가중치(HF·DreamSim)를 한 번만 내려받는다
+    command: ["python", "-m", "dalm_ai.http_worker"]
+    restart: unless-stopped
+
   redis:
     image: redis:7-alpine
+    profiles: [celery]
     ports: ["6379:6379"]
 
   worker:
     build: .
+    profiles: [celery]
     depends_on: [redis]
+    env_file:
+      - path: .env
+        required: false
     environment:
+      DALM_CONFIG: ${DALM_WORKER_CONFIG:-/app/configs/stub.yaml}
       DALM_BROKER_URL: redis://redis:6379/0
       DALM_RESULT_BACKEND: redis://redis:6379/1
+      DALM_FEATURE_STORE_URL: redis://redis:6379/2
     volumes:
-      # 설정만 바꿔 재시작하면 거절·장애 비율을 조정할 수 있다.
       - ./configs:/app/configs:ro
+      - ./data/storage:/app/data/storage:ro
+      - model-cache:/root/.cache
+    command: ["celery", "-A", "dalm_ai.celery_app", "worker", "-Q", "ai", "-l", "info", "--concurrency", "2"]
+
+volumes:
+  model-cache:

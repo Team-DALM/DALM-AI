@@ -1,0 +1,209 @@
+"""닮은 이유 문장(ai.explain_match): 매칭이 확정된 두 사진을 VLM(Gemini)에 보내 한 문장을 받는다.
+
+재정렬 응답의 explanation(템플릿 문장)은 그대로 두고, Backend가 매칭을 확정한 뒤 이 작업을 따로 부른다.
+어떤 이유로든 VLM 문장을 못 받으면 예외를 올리지 않고 템플릿 문장을 돌려준다(source: TEMPLATE, fallback_reason).
+매칭이 이 작업 때문에 멈추는 일은 없다.
+
+- 꺼짐(explainer.enabled false, 스텁 기본값), 키 없음(GEMINI_API_KEY), 하루 상한 초과 → 호출하지 않음
+- 시간 초과, 오류, 응답 검사 실패 → 템플릿
+- VLM 문장은 두 사진 쌍(순서 무관)마다 저장해 다시 부르지 않는다(같은 쌍 재요청은 같은 결과)
+"""
+
+import datetime as dt
+import io
+import json
+import logging
+import os
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeout
+from pathlib import Path
+
+import yaml
+from PIL import Image
+
+from dalm_ai.config import REPO_ROOT
+from dalm_ai.model.image_io import load_image
+from dalm_ai.model.store import MemoryFeatureStore, RedisFeatureStore, _major, store_backend
+from dalm_ai.model.text import GENERIC_EXPLANATION
+
+log = logging.getLogger(__name__)
+
+FACTOR_KO = {"scene": "장면", "object_action": "사물", "composition": "구도", "color": "색감", "mood": "분위기"}
+DEFAULT_TEMPLATE = "두 사진이 담은 장면이 닮았어요."
+REQUIRED = ("match_id", "source_photo_id", "candidate_photo_id", "source_storage_key", "candidate_storage_key")
+
+
+# ---------------------------------------------------------------- 저장·상한
+
+class MemoryCounter:
+    def __init__(self):
+        self._n: dict[str, int] = {}
+
+    def incr(self, key: str) -> int:
+        self._n[key] = self._n.get(key, 0) + 1
+        return self._n[key]
+
+
+class RedisCounter:
+    def __init__(self, client):
+        self._r = client
+
+    def incr(self, key: str) -> int:
+        n = int(self._r.incr(key))
+        if n == 1:
+            self._r.expire(key, 2 * 24 * 3600)
+        return n
+
+
+_state: dict = {}
+
+
+def _cache_and_counter(cfg: dict):
+    """특징 저장소와 같은 Redis(또는 메모리)를 쓴다. 키 공간은 explainer 이름·major 버전으로 나눈다."""
+    if "cache" not in _state:
+        m = cfg["models"]["explainer"]
+        if store_backend(cfg) == "redis":
+            import redis
+            client = redis.Redis.from_url(os.environ.get("DALM_FEATURE_STORE_URL", "redis://localhost:6379/2"))
+            ns = f"dalm:explain:{m['name']}:v{_major(m['version'])}"
+            _state["cache"] = RedisFeatureStore("unused", ns, cfg["explainer"]["cache_ttl_s"], client=client)
+            _state["counter"] = RedisCounter(client)
+        else:
+            _state["cache"], _state["counter"] = MemoryFeatureStore(), MemoryCounter()
+    return _state["cache"], _state["counter"]
+
+
+def _prompt(cfg: dict) -> dict:
+    path = Path(cfg["explainer"]["prompt"])
+    path = path if path.is_absolute() else REPO_ROOT / path
+    key = f"prompt:{path}"
+    if key not in _state:
+        with path.open(encoding="utf-8") as f:
+            _state[key] = yaml.safe_load(f)
+    return _state[key]
+
+
+# ---------------------------------------------------------------- 템플릿(대체 문장)과 공통 라벨
+
+def _template_and_hints(payload: dict, engine) -> tuple[str, dict]:
+    """대체할 템플릿 문장과 VLM에 줄 참고 공통점. 재정렬 결과를 Backend가 넘겨주면 그걸 쓰고,
+    아니면(모델 모드에서) 워커 특징 저장소로 다시 만든다."""
+    factors = list(payload.get("explanation_factors") or [])
+    hints = {"scene": "없음", "objects": "없음", "mood": "없음",
+             "factors": ", ".join(FACTOR_KO.get(f, f) for f in factors) or "없음"}
+    text = payload.get("explanation")
+
+    a = b = None
+    if engine is not None:
+        a, b = engine.store.get(payload["source_photo_id"]), engine.store.get(payload["candidate_photo_id"])
+    if a and b:
+        v = engine.vocab
+        common = engine.common_labels(a, b)
+        hints.update({k: ", ".join(v.ko(c) for c in common[src]) or "없음"
+                      for k, src in (("scene", "scene"), ("objects", "objects"), ("mood", "mood"))})
+        if not factors or not text:
+            from dalm_ai.model.text import make_explanation
+            scores = engine.element_scores(a, b)
+            factors = factors or sorted(scores, key=lambda e: scores[e], reverse=True)[:2]
+            hints["factors"] = ", ".join(FACTOR_KO[f] for f in factors)
+            text = text or make_explanation(factors, common, v)
+    if not text:
+        text = GENERIC_EXPLANATION.get(factors[0], DEFAULT_TEMPLATE) if factors else DEFAULT_TEMPLATE
+    return text, hints
+
+
+# ---------------------------------------------------------------- VLM 호출
+
+def _jpeg(storage_key: str, cfg: dict) -> bytes:
+    img = load_image(storage_key, cfg)
+    side = cfg["explainer"]["image_side"]
+    img.thumbnail((side, side), Image.BICUBIC)
+    buf = io.BytesIO()
+    img.save(buf, "JPEG", quality=85)
+    return buf.getvalue()
+
+
+def _client(cfg: dict):
+    key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not key:
+        return None
+    if "client" not in _state:
+        from google import genai
+        _state["client"] = genai.Client(api_key=key)
+    return _state["client"]
+
+
+def _ask(client, cfg: dict, images: list[bytes], hints: dict) -> tuple[dict, dict]:
+    from google.genai import types
+    ecfg, p = cfg["explainer"], _prompt(cfg)
+    contents = [types.Part.from_bytes(data=b, mime_type="image/jpeg") for b in images]
+    contents.append(p["user"].format(**hints))
+    r = client.models.generate_content(model=ecfg["model"], contents=contents, config=types.GenerateContentConfig(
+        system_instruction=p["system"], temperature=0, max_output_tokens=ecfg["max_output_tokens"],
+        response_mime_type="application/json", response_schema=p["schema"],
+        thinking_config=types.ThinkingConfig(**ecfg["thinking"])))
+    u = r.usage_metadata
+    return json.loads(r.text), {"in": getattr(u, "prompt_token_count", None),
+                                "out": getattr(u, "candidates_token_count", None)}
+
+
+def _valid(sentence: str, check: dict) -> bool:
+    s = sentence.strip()
+    return (s.startswith(check["starts_with"]) and s.rstrip(".!").endswith(check["ends_with"])
+            and len(s) <= check["max_chars"] and not any(w in s for w in check["banned"]))
+
+
+# ---------------------------------------------------------------- 작업
+
+def explain_match(payload: dict, cfg: dict, engine=None, client=None, cache=None, counter=None) -> dict:
+    missing = [k for k in REQUIRED if k not in payload]
+    if missing:
+        raise ValueError(f"필수 필드 누락: {missing}")
+    ecfg = cfg["explainer"]
+    m = cfg["models"]["explainer"]
+    if cache is None or counter is None:
+        c0, n0 = _cache_and_counter(cfg)
+        cache, counter = cache or c0, counter or n0
+
+    def result(text, source, reason=None):
+        return {"match_id": payload["match_id"], "source_photo_id": payload["source_photo_id"],
+                "candidate_photo_id": payload["candidate_photo_id"], "explanation": text, "source": source,
+                "fallback_reason": reason, "llm_model": ecfg["model"] if source == "VLM" else None,
+                "model_name": m["name"], "model_version": m["version"]}
+
+    pair = "|".join(sorted([payload["source_photo_id"], payload["candidate_photo_id"]]))
+    hit = cache.get(pair)
+    if hit:
+        return result(hit["explanation"], "VLM")
+
+    template, hints = _template_and_hints(payload, engine)
+    if not ecfg["enabled"]:
+        return result(template, "TEMPLATE", "disabled")
+    client = client or _client(cfg)
+    if client is None:
+        return result(template, "TEMPLATE", "no_api_key")
+    if counter.incr(f"dalm:explain:count:{dt.date.today():%Y%m%d}") > ecfg["daily_limit"]:
+        return result(template, "TEMPLATE", "daily_limit")
+
+    try:
+        images = [_jpeg(payload["source_storage_key"], cfg), _jpeg(payload["candidate_storage_key"], cfg)]
+        # with 블록은 끝날 때 스레드를 기다리므로 쓰지 않는다: 시간이 넘으면 기다리지 않고 바로 템플릿으로
+        pool = ThreadPoolExecutor(max_workers=1)
+        try:
+            out, usage = pool.submit(_ask, client, cfg, images, hints).result(timeout=ecfg["timeout_s"])
+        finally:
+            pool.shutdown(wait=False)
+    except FutureTimeout:
+        log.warning("explain_match 시간 초과 match_id=%s", payload["match_id"])
+        return result(template, "TEMPLATE", "timeout")
+    except Exception as e:  # 네트워크·API·이미지 오류 모두 템플릿으로(매칭을 멈추지 않는다)
+        log.warning("explain_match 오류 match_id=%s: %s", payload["match_id"], e)
+        return result(template, "TEMPLATE", "error")
+
+    sentence = str(out.get("sentence", "")).strip()
+    if not _valid(sentence, _prompt(cfg)["check"]):
+        log.info("explain_match 응답 검사 실패 match_id=%s: %r", payload["match_id"], sentence)
+        return result(template, "TEMPLATE", "invalid")
+    log.info("explain_match match_id=%s tokens=%s", payload["match_id"], usage)
+    cache.put(pair, {"explanation": sentence})
+    return result(sentence, "VLM")

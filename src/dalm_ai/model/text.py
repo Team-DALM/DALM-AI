@@ -8,22 +8,7 @@ import yaml
 
 from dalm_ai.config import REPO_ROOT
 
-GENERIC_EXPLANATION = {
-    "scene": "두 사진이 담은 장면이 닮았어요.",
-    "object_action": "두 사진 속 사물의 모습이 닮았어요.",
-    "composition": "두 사진의 구도가 닮았어요.",
-    "color": "두 사진의 색감이 닮았어요.",
-    "mood": "두 사진의 분위기가 닮았어요.",
-}
-
-
-def has_batchim(word: str) -> bool:
-    ch = word[-1]
-    return "가" <= ch <= "힣" and (ord(ch) - ord("가")) % 28 != 0
-
-
-def josa(word: str, with_batchim: str, without: str) -> str:
-    return word + (with_batchim if has_batchim(word) else without)
+from dalm_scoring import GENERIC_EXPLANATION, has_batchim, josa  # noqa: F401  (한국어 규칙은 패키지 하나에)
 
 
 class Vocab:
@@ -40,6 +25,7 @@ class Vocab:
         self.moods: dict = raw["moods"]
         self.titles: list[str] = raw["titles"]
         self.object_groups: dict = raw.get("object_groups", {})
+        self.summary: dict = raw.get("summary", {})  # 한 달 요약 문장 템플릿
         for g, e in self.object_groups.items():
             unknown = set(e["members"]) - set(self.objects)
             if unknown:
@@ -103,58 +89,9 @@ def make_title(photo_id: str, labels: dict, vocab: Vocab) -> str:
     return title[:100]
 
 
-def _scene_phrase(codes: list[str], vocab: Vocab) -> str:
-    by_kind = {vocab.kind[c]: c for c in codes}
-    words = []
-    if "weather" in by_kind:
-        w = vocab.entry[by_kind["weather"]]
-        words.append(w["adj"] if ("time" in by_kind or "place" in by_kind) else w["ko"])
-    for kind in ("time", "place"):
-        if kind in by_kind:
-            words.append(vocab.ko(by_kind[kind]))
-    return " ".join(words)
-
-
-# 두 요소를 한 문장으로 이을 때 문장 안 순서(장면 → 사물 → 분위기 → 구도 → 색감)
-_ORDER = ["scene", "object_action", "mood", "composition", "color"]
-
-
 def make_explanation(factors: list[str], common: dict, vocab: Vocab) -> str:
-    """닮은 요소(factors, 점수 순) 중 앞의 두 개를 한 문장으로. 장면·사물·분위기는 두 사진의
-    공통 라벨(common: scene·objects·mood)이 있을 때만 말하고, 구도·색감은 라벨 없이 말한다.
-    공통 라벨이 하나도 없으면 첫 요소의 라벨 없는 문장."""
-    parts: dict[str, str | None] = {}
-    for f in factors:
-        if f == "scene" and common.get("scene"):
-            parts[f] = _scene_phrase(common["scene"], vocab)
-        elif f == "object_action" and common.get("objects"):
-            parts[f] = vocab.ko(common["objects"][0])
-        elif f == "mood" and common.get("mood"):
-            parts[f] = common["mood"][0]
-        elif f in ("composition", "color"):
-            parts[f] = None
-        if len(parts) == 2:
-            break
-    if not any(parts.values()):  # 라벨로 말할 게 없음
-        if set(parts) == {"composition", "color"}:
-            return "두 사진의 구도와 색감이 닮았어요."
-        return GENERIC_EXPLANATION[factors[0]]
+    """닮은 이유 템플릿 문장. 구현은 Backend와 같은 dalm_scoring 패키지에 있다."""
+    from dalm_scoring import make_explanation as _make
 
-    first, *rest = sorted(parts, key=_ORDER.index)
-    w = parts[first]
-    if not rest:
-        if first == "scene":
-            return f"두 사진 모두 {josa(w, '을', '를')} 담고 있어요."
-        if first == "object_action":
-            return f"두 사진 모두 {josa(w, '이', '가')} 보여요."
-        return f"두 사진 모두 {vocab.ko(w)} 분위기예요."
-
-    head = {"scene": lambda x: f"두 사진 모두 {josa(x, '을', '를')} 담고 있고,",
-            "object_action": lambda x: f"두 사진 모두 {josa(x, '이', '가')} 보이고,",
-            "mood": lambda x: f"두 사진 모두 분위기가 {vocab.entry[x]['conj']},"}[first](w)
-    second, x = rest[0], parts[rest[0]]
-    tail = {"object_action": lambda: f"{x}도 보여요.",
-            "mood": lambda: f"분위기도 {vocab.entry[x]['pred']}.",
-            "composition": lambda: "구도도 닮았어요.",
-            "color": lambda: "색감도 닮았어요."}[second]()
-    return f"{head} {tail}"
+    from dalm_ai.scoring_config import vocab_export
+    return _make(factors, common, vocab_export(vocab))

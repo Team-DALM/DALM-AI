@@ -30,19 +30,19 @@ scene:
     stairs: {ko: 계단, prompt: a staircase}
     window_side: {ko: 창가, prompt: a view through a window}
     sky_view: {ko: 하늘, prompt: the open sky}
-  time:  # "a photo taken {prompt}."
-    morning: {ko: 아침, prompt: in the early morning}
-    daytime: {ko: 한낮, prompt: in bright daylight}
-    evening: {ko: 저녁, prompt: at sunset in the evening}
-    night: {ko: 밤, prompt: at night}
+  time:  # "a photo taken {prompt}." tag는 한 달 요약 해시태그용(없으면 ko)
+    morning: {ko: 아침, tag: 아침빛, prompt: in the early morning}
+    daytime: {ko: 한낮, tag: 한낮, prompt: in bright daylight}
+    evening: {ko: 저녁, tag: 저녁빛, prompt: at sunset in the evening}
+    night: {ko: 밤, tag: 밤, prompt: at night}
     indoor_light: {ko: 실내, prompt: indoors under artificial light, label: false}
   weather:  # "a photo taken {prompt}." label: false 항목은 라벨로 쓰지 않는다(비교 기준용).
     clear: {ko: 맑은 날, adj: 맑은, prompt: on a clear day, label: false}
     indoor: {ko: 실내, adj: 실내, prompt: indoors, label: false}
-    cloudy: {ko: 흐린 날, adj: 흐린, prompt: on a cloudy overcast day}
-    rainy: {ko: 비 오는 날, adj: 비 오는, prompt: on a rainy day}
-    snowy: {ko: 눈 오는 날, adj: 눈 오는, prompt: on a snowy day}
-    foggy: {ko: 안개 낀 날, adj: 안개 낀, prompt: on a foggy day}
+    cloudy: {ko: 흐린 날, tag: 흐린 날, adj: 흐린, prompt: on a cloudy overcast day}
+    rainy: {ko: 비 오는 날, tag: 비, adj: 비 오는, prompt: on a rainy day}
+    snowy: {ko: 눈 오는 날, tag: 눈, adj: 눈 오는, prompt: on a snowy day}
+    foggy: {ko: 안개 낀 날, tag: 안개, adj: 안개 낀, prompt: on a foggy day}
 
 objects:  # "a photo of {prompt}." (사물 + 행동). person: true는 사람이 보일 때만 라벨로 붙인다(encoder.people)
   umbrella: {ko: 우산, prompt: an umbrella}
@@ -118,17 +118,17 @@ object_groups:
   vehicle: {ko: 탈것, members: [bicycle, car, bus, train]}
   people: {ko: 사람들, members: [person, crowd, walking, sitting, running, eating, reading, cycling], person: true}
 
-moods:  # "{prompt}" 그대로 사용. pred·conj는 설명 문장용 서술형·연결형
-  calm: {ko: 차분한, pred: 차분해요, conj: 차분하고, prompt: a calm and peaceful photo}
-  warm: {ko: 따뜻한, pred: 따뜻해요, conj: 따뜻하고, prompt: a warm and cozy photo}
-  lonely: {ko: 쓸쓸한, pred: 쓸쓸해요, conj: 쓸쓸하고, prompt: a lonely and melancholic photo}
-  lively: {ko: 활기찬, pred: 활기차요, conj: 활기차고, prompt: a lively and energetic photo}
-  nostalgic: {ko: 그리운, pred: 그리워요, conj: 그립고, prompt: a nostalgic photo}
-  dreamy: {ko: 몽환적인, pred: 몽환적이에요, conj: 몽환적이고, prompt: a dreamy and hazy photo}
-  cheerful: {ko: 즐거운, pred: 즐거워요, conj: 즐겁고, prompt: a cheerful and happy photo}
-  gloomy: {ko: 우울한, pred: 우울해요, conj: 우울하고, prompt: a gloomy and dark photo}
-  fresh: {ko: 상쾌한, pred: 상쾌해요, conj: 상쾌하고, prompt: a fresh and refreshing photo}
-  romantic: {ko: 낭만적인, pred: 낭만적이에요, conj: 낭만적이고, prompt: a romantic photo}
+moods:  # "{prompt}" 그대로 사용. noun은 그래프·목록 표시용, pred·conj는 설명 문장용 서술형·연결형
+  calm: {ko: 차분한, noun: 차분함, pred: 차분해요, conj: 차분하고, prompt: a calm and peaceful photo}
+  warm: {ko: 따뜻한, noun: 따뜻함, pred: 따뜻해요, conj: 따뜻하고, prompt: a warm and cozy photo}
+  lonely: {ko: 쓸쓸한, noun: 쓸쓸함, pred: 쓸쓸해요, conj: 쓸쓸하고, prompt: a lonely and melancholic photo}
+  lively: {ko: 활기찬, noun: 활기, pred: 활기차요, conj: 활기차고, prompt: a lively and energetic photo}
+  nostalgic: {ko: 그리운, noun: 그리움, pred: 그리워요, conj: 그립고, prompt: a nostalgic photo}
+  dreamy: {ko: 몽환적인, noun: 몽환적, pred: 몽환적이에요, conj: 몽환적이고, prompt: a dreamy and hazy photo}
+  cheerful: {ko: 즐거운, noun: 즐거움, pred: 즐거워요, conj: 즐겁고, prompt: a cheerful and happy photo}
+  gloomy: {ko: 우울한, noun: 우울함, pred: 우울해요, conj: 우울하고, prompt: a gloomy and dark photo}
+  fresh: {ko: 상쾌한, noun: 상쾌함, pred: 상쾌해요, conj: 상쾌하고, prompt: a fresh and refreshing photo}
+  romantic: {ko: 낭만적인, noun: 낭만, pred: 낭만적이에요, conj: 낭만적이고, prompt: a romantic photo}
 
 # AI 순간 제목 템플릿. 슬롯이 모두 채워지는 템플릿 중 슬롯이 2개 이상인 것을 우선해 photo_id 해시로 하나 고른다.
 titles:
@@ -141,3 +141,12 @@ titles:
   - "{time}의 {object}"
   - "{mood} 순간"
   - "오늘의 순간"
+
+# 한 달 요약(ai.summarize_moments) 문장 템플릿. {phrase}는 [빛 구절] [가장 많은 분위기] [가장 많은 장소]를 이은 말.
+summary:
+  light_warm: 빛이 머무는         # 따뜻한 빛 평균이 summary.warm_min 이상일 때
+  light_cool: 푸른 빛이 감도는     # summary.cool_max 이하일 때
+  no_place: 장면
+  headline: "당신은 {phrase} 자주 담았어요."
+  title: "{phrase} 자주 바라본 한 달이었어요."
+  not_enough: 기록이 쌓이면 나의 시선을 분석해 드려요.

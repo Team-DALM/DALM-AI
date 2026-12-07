@@ -1,0 +1,348 @@
+{
+  "encoder_version": "1.1.0",
+  "labels.scene": {
+    "place": {
+      "alley": {
+        "ko": "골목"
+      },
+      "street": {
+        "ko": "거리"
+      },
+      "cafe": {
+        "ko": "카페"
+      },
+      "restaurant": {
+        "ko": "식당"
+      },
+      "room": {
+        "ko": "방"
+      },
+      "kitchen": {
+        "ko": "부엌"
+      },
+      "office": {
+        "ko": "사무실"
+      },
+      "classroom": {
+        "ko": "강의실"
+      },
+      "library": {
+        "ko": "도서관"
+      },
+      "campus": {
+        "ko": "캠퍼스"
+      },
+      "park": {
+        "ko": "공원"
+      },
+      "playground": {
+        "ko": "놀이터"
+      },
+      "forest": {
+        "ko": "숲"
+      },
+      "mountain": {
+        "ko": "산"
+      },
+      "field": {
+        "ko": "들판"
+      },
+      "beach": {
+        "ko": "바닷가"
+      },
+      "riverside": {
+        "ko": "강가"
+      },
+      "bridge_view": {
+        "ko": "다리 위"
+      },
+      "subway": {
+        "ko": "지하철"
+      },
+      "bus_interior": {
+        "ko": "버스 안"
+      },
+      "rooftop": {
+        "ko": "옥상"
+      },
+      "market": {
+        "ko": "시장"
+      },
+      "store": {
+        "ko": "가게"
+      },
+      "stairs": {
+        "ko": "계단"
+      },
+      "window_side": {
+        "ko": "창가"
+      },
+      "sky_view": {
+        "ko": "하늘"
+      }
+    },
+    "time": {
+      "morning": {
+        "ko": "아침",
+        "tag": "아침빛"
+      },
+      "daytime": {
+        "ko": "한낮",
+        "tag": "한낮"
+      },
+      "evening": {
+        "ko": "저녁",
+        "tag": "저녁빛"
+      },
+      "night": {
+        "ko": "밤",
+        "tag": "밤"
+      }
+    },
+    "weather": {
+      "cloudy": {
+        "ko": "흐린 날",
+        "tag": "흐린 날"
+      },
+      "rainy": {
+        "ko": "비 오는 날",
+        "tag": "비"
+      },
+      "snowy": {
+        "ko": "눈 오는 날",
+        "tag": "눈"
+      },
+      "foggy": {
+        "ko": "안개 낀 날",
+        "tag": "안개"
+      }
+    }
+  },
+  "labels.objects": {
+    "umbrella": {
+      "ko": "우산"
+    },
+    "coffee": {
+      "ko": "커피"
+    },
+    "drink": {
+      "ko": "음료"
+    },
+    "food": {
+      "ko": "음식"
+    },
+    "dessert": {
+      "ko": "디저트"
+    },
+    "book": {
+      "ko": "책"
+    },
+    "laptop": {
+      "ko": "노트북"
+    },
+    "phone": {
+      "ko": "휴대폰"
+    },
+    "cat": {
+      "ko": "고양이"
+    },
+    "dog": {
+      "ko": "강아지"
+    },
+    "bird": {
+      "ko": "새"
+    },
+    "waterfowl": {
+      "ko": "물새"
+    },
+    "fish": {
+      "ko": "물고기"
+    },
+    "horse": {
+      "ko": "말"
+    },
+    "farm_animal": {
+      "ko": "가축"
+    },
+    "deer": {
+      "ko": "사슴"
+    },
+    "small_animal": {
+      "ko": "작은 동물"
+    },
+    "wild_animal": {
+      "ko": "야생 동물"
+    },
+    "insect": {
+      "ko": "곤충"
+    },
+    "flower": {
+      "ko": "꽃"
+    },
+    "tree": {
+      "ko": "나무"
+    },
+    "potted_plant": {
+      "ko": "화분"
+    },
+    "fallen_leaves": {
+      "ko": "낙엽"
+    },
+    "clouds": {
+      "ko": "구름"
+    },
+    "sun": {
+      "ko": "해"
+    },
+    "moon": {
+      "ko": "달"
+    },
+    "streetlight": {
+      "ko": "가로등"
+    },
+    "neon_sign": {
+      "ko": "네온사인"
+    },
+    "string_lights": {
+      "ko": "불빛"
+    },
+    "candle": {
+      "ko": "촛불"
+    },
+    "window": {
+      "ko": "창문"
+    },
+    "door": {
+      "ko": "문"
+    },
+    "chair": {
+      "ko": "의자"
+    },
+    "bench": {
+      "ko": "벤치"
+    },
+    "table": {
+      "ko": "테이블"
+    },
+    "bed": {
+      "ko": "침대"
+    },
+    "bicycle": {
+      "ko": "자전거"
+    },
+    "car": {
+      "ko": "자동차"
+    },
+    "bus": {
+      "ko": "버스"
+    },
+    "train": {
+      "ko": "열차"
+    },
+    "road": {
+      "ko": "도로"
+    },
+    "building": {
+      "ko": "건물"
+    },
+    "bridge": {
+      "ko": "다리"
+    },
+    "water": {
+      "ko": "물"
+    },
+    "waves": {
+      "ko": "파도"
+    },
+    "puddle": {
+      "ko": "물웅덩이"
+    },
+    "snow": {
+      "ko": "눈"
+    },
+    "shoes": {
+      "ko": "신발"
+    },
+    "bag": {
+      "ko": "가방"
+    },
+    "hand": {
+      "ko": "손"
+    },
+    "shadow": {
+      "ko": "그림자"
+    },
+    "mirror": {
+      "ko": "거울"
+    },
+    "person": {
+      "ko": "사람"
+    },
+    "crowd": {
+      "ko": "사람들"
+    },
+    "walking": {
+      "ko": "걷는 사람"
+    },
+    "sitting": {
+      "ko": "앉아 있는 사람"
+    },
+    "running": {
+      "ko": "달리는 사람"
+    },
+    "eating": {
+      "ko": "식사하는 모습"
+    },
+    "reading": {
+      "ko": "책 읽는 모습"
+    },
+    "cycling": {
+      "ko": "자전거 타는 사람"
+    },
+    "sleeping": {
+      "ko": "잠든 모습"
+    }
+  },
+  "labels.mood": {
+    "calm": {
+      "ko": "차분한",
+      "noun": "차분함"
+    },
+    "warm": {
+      "ko": "따뜻한",
+      "noun": "따뜻함"
+    },
+    "lonely": {
+      "ko": "쓸쓸한",
+      "noun": "쓸쓸함"
+    },
+    "lively": {
+      "ko": "활기찬",
+      "noun": "활기"
+    },
+    "nostalgic": {
+      "ko": "그리운",
+      "noun": "그리움"
+    },
+    "dreamy": {
+      "ko": "몽환적인",
+      "noun": "몽환적"
+    },
+    "cheerful": {
+      "ko": "즐거운",
+      "noun": "즐거움"
+    },
+    "gloomy": {
+      "ko": "우울한",
+      "noun": "우울함"
+    },
+    "fresh": {
+      "ko": "상쾌한",
+      "noun": "상쾌함"
+    },
+    "romantic": {
+      "ko": "낭만적인",
+      "noun": "낭만"
+    }
+  }
+}

@@ -8,15 +8,19 @@ celery:
     validate_photo: ai.validate_photo
     extract_features: ai.extract_features
     rerank_candidates: ai.rerank_candidates
+    summarize_moments: ai.summarize_moments
+    explain_match: ai.explain_match
   result_expires_s: 86400
 
 models:
   validator: {name: parallel-validator, version: 0.0.0-stub}
   encoder: {name: parallel-encoder, version: 0.0.0-stub}
   reranker: {name: parallel-reranker, version: 0.0.0-stub}
+  summarizer: {name: parallel-summarizer, version: 0.1.0}   # 요약은 스텁도 실제 구현(라벨 집계라 모델이 필요 없음)
+  explainer: {name: parallel-explainer, version: 0.1.0}
 
 encoder:
-  # 실제 모델(configs/v0.yaml encoder.dims, encoder 1.0.0)과 같은 차원. Backend pgvector 컬럼 정의에 쓴다.
+  # 실제 모델(configs/v0.yaml encoder.dims, encoder 1.1.0)과 같은 차원. Backend pgvector 컬럼 정의에 쓴다.
   dims:
     scene: 1792
     object_action: 61
@@ -41,3 +45,38 @@ rerank:
   scene_min: 0.45              # scene 점수가 이보다 낮으면 후보 제외
   score_range: [0.40, 0.95]    # 요소별 가짜 점수 범위
   factor_min_score: 0.6        # 3번째 설명 요소는 이 점수 이상일 때만 포함
+  match_threshold: 0.75        # 응답에 그대로 실어 보내는 매칭 확정 기준(모델 v0.yaml과 같은 값)
+
+summary:
+  vocab: configs/vocab_v0.yaml
+  min_moments: 3
+  warm_min: 0.60
+  cool_max: 0.40
+  top_n: 3
+  max_tags: 4
+
+explainer:
+  # ai.explain_match (스텁에서도 같은 구현): 매칭이 확정된 두 사진을 VLM에 보내 닮은 이유 한 문장. 실패하면 템플릿 문장(매칭은 멈추지 않음).
+  # 사진이 Google로 전송되므로 결제 계정이 연결된 유료 등급 프로젝트의 키만 쓴다(무료 등급은 데이터가 제품 개선에 쓰임).
+  enabled: false                    # 스텁은 기본으로 외부 호출 없이 템플릿 문장(켜면 실제 Gemini 호출)
+  provider: gemini
+  model: gemini-3.5-flash-lite      # 한 번 약 1.25원(입력 약 2,500토큰), 응답 약 1.5초 (2026-12 측정)
+  thinking: {thinking_level: minimal}
+  prompt: configs/prompts/explain_match_v2.yaml
+  image_side: 768                   # 보내기 전 긴 변. 토큰 수는 크기와 무관하게 사진당 약 1,100
+  max_output_tokens: 300
+  timeout_s: 5
+  daily_limit: 2000                 # 하루 호출 상한(약 2,500원). 넘으면 템플릿
+  cache_ttl_s: 2592000              # 같은 쌍의 VLM 문장 보관 30일
+
+http_worker:                 # Backend 내부 API 연동(python -m dalm_ai.http_worker). 주소·키는 환경변수
+  kinds: [validation, embedding]
+  poll_s: 2                  # 대기 작업이 없을 때 다시 묻는 간격
+  max_backoff_s: 60          # Backend 연결 실패 시 최대 대기
+  api_timeout_s: 30
+  download_timeout_s: 20     # 서명 주소 유효시간(Backend 15분)보다 충분히 짧게
+  max_image_bytes: 31457280  # 30MiB, Backend 업로드 상한과 같음
+
+storage:
+  backend: local       # 개발용 로컬 폴더. 스텁은 explain_match가 켜졌을 때만 사진을 읽는다
+  root: data/storage

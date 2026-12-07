@@ -1,0 +1,176 @@
+"""Backend 내부 API 연동 워커. Backend는 httpx MockTransport로 흉내 낸다(DALM-Backend의 claim/result/failure 계약)."""
+
+import copy
+import io
+import json
+import uuid
+from types import SimpleNamespace
+
+import httpx
+import numpy as np
+import pytest
+from PIL import Image
+
+from dalm_ai import http_worker as W
+from dalm_ai import stub
+from dalm_ai.config import REPO_ROOT, load_config
+from dalm_ai.model.service import Engine
+from dalm_ai.model.store import MemoryFeatureStore
+
+KEY = "internal-test-key"
+CHECKS = ["QUALITY", "SCREENSHOT", "TEXT_DOMINANT", "QR_BARCODE", "SENSITIVE_INFORMATION", "SAFETY", "ADVERTISEMENT"]
+
+
+def jpeg(seed=0) -> bytes:
+    rng = np.random.default_rng(seed)
+    img = Image.fromarray(rng.integers(0, 255, (50, 40, 3), dtype=np.uint8)).resize((400, 500))
+    buf = io.BytesIO()
+    img.save(buf, "JPEG")
+    return buf.getvalue()
+
+
+class FakeBackend:
+    """대기 작업 목록과 받은 요청을 기록한다. image 응답은 photos[url]로 정한다."""
+
+    def __init__(self):
+        self.jobs = {"validation": [], "embedding": []}
+        self.posts: list[tuple[str, dict, dict]] = []   # (path, body, headers)
+        self.downloads: list[dict] = []                  # 다운로드 요청 헤더
+        self.photos: dict[str, tuple[int, bytes]] = {}
+        self.result_status = 200
+
+    def add(self, kind, url="https://bucket.s3.example.com/p.jpg?sig=1", status=200, body=None):
+        job = {"job_id": str(uuid.uuid4()), "photo_id": str(uuid.uuid4()), "image_url": url, "attempt": 1}
+        if kind == "validation":
+            job.update(storage_key=f"users/u/photos/{job['photo_id']}.jpg", checks=CHECKS)
+        self.jobs[kind].append(job)
+        self.photos[url] = (status, jpeg() if body is None else body)
+        return job
+
+    def handler(self, req: httpx.Request) -> httpx.Response:
+        if req.url.host == "bucket.s3.example.com" or req.url.path.startswith("/photos/"):
+            self.downloads.append(dict(req.headers))
+            status, body = self.photos[str(req.url) if req.url.host != "api.test" else req.url.path]
+            return httpx.Response(status, content=body)
+        body = json.loads(req.content)
+        self.posts.append((req.url.path, body, dict(req.headers)))
+        if req.headers.get("x-dalm-internal-key") != KEY:
+            return httpx.Response(401)
+        kind = "validation" if "validations" in req.url.path else "embedding"
+        if req.url.path.endswith("/claim"):
+            job = self.jobs[kind].pop(0) if self.jobs[kind] else None
+            return httpx.Response(200, json={"data": {"job": job}})
+        if req.url.path.endswith("/result"):
+            return httpx.Response(self.result_status, json={"data": {"match_id": None}})
+        return httpx.Response(200, json={"data": {"status": "PENDING"}})
+
+    def last(self, suffix):
+        return [b for p, b, _ in self.posts if p.endswith(suffix)][-1]
+
+
+@pytest.fixture
+def backend():
+    return FakeBackend()
+
+
+def client(backend):
+    return W.BackendClient("http://api.test", KEY, "ai-test", transport=httpx.MockTransport(backend.handler))
+
+
+STUB = load_config(REPO_ROOT / "configs" / "stub.yaml")
+
+
+def test_validation_and_embedding_results_follow_backend_contract(backend):
+    v, e = backend.add("validation"), backend.add("embedding", url="https://bucket.s3.example.com/q.jpg?sig=2")
+    c = client(backend)
+    assert W.run_once(c, STUB, stub) == 2
+
+    body = backend.last(f"/photo-validations/{v['job_id']}/result")
+    assert body["status"] in ("PASSED", "REJECTED") and body["worker_id"] == "ai-test"
+    assert {"scores", "rejection_code", "model_name", "model_version", "processing_time_ms"} <= set(body)
+
+    body = backend.last(f"/photo-embeddings/{e['job_id']}/result")
+    dims = {k: len(body[k]) for k in ("scene", "object_action", "composition", "color", "mood")}
+    assert dims == STUB["encoder"]["dims"]
+    assert body["ai_title"] and set(body["labels"]) == {"scene", "objects", "mood"}
+    assert "warm_light" in body["attributes"] and body["model_name"] == "parallel-encoder"
+
+    # 내부 키는 Backend API에만, 서명 주소(S3)로는 보내지 않는다
+    assert all(h.get("x-dalm-internal-key") == KEY for _, _, h in backend.posts)
+    assert backend.downloads and all("x-dalm-internal-key" not in h for h in backend.downloads)
+
+
+def test_no_jobs(backend):
+    assert W.run_once(client(backend), STUB, stub) == 0
+
+
+@pytest.mark.parametrize("status,body,code,retryable", [
+    (403, b"expired", "IMAGE_DOWNLOAD_FAILED", True),     # 만료된 서명 주소 → 새 주소로 재시도
+    (503, b"", "IMAGE_DOWNLOAD_FAILED", True),
+    (200, b"not an image", "INVALID_IMAGE", False),        # 다시 받아도 같음
+    (200, b"", "INVALID_IMAGE", False),
+])
+def test_download_problems_become_failures(backend, status, body, code, retryable):
+    job = backend.add("validation", status=status, body=body)
+    W.run_once(client(backend), STUB, stub)
+    f = backend.last(f"/photo-validations/{job['job_id']}/failure")
+    assert f["error_code"] == code and f["retryable"] is retryable
+
+
+def test_too_large_photo_is_not_retried(backend):
+    job = backend.add("embedding")
+    cfg = copy.deepcopy(STUB)
+    cfg["http_worker"]["max_image_bytes"] = 100
+    W.run_once(client(backend), cfg, stub)
+    f = backend.last(f"/photo-embeddings/{job['job_id']}/failure")
+    assert f["error_code"] == "INVALID_IMAGE" and f["retryable"] is False
+
+
+def test_model_error_is_retryable_failure_not_rejection(backend):
+    job = backend.add("validation")
+    broken = SimpleNamespace(validate_photo=lambda p, c: (_ for _ in ()).throw(RuntimeError("CUDA OOM")))
+    W.run_once(client(backend), STUB, broken, kinds=("validation",))
+    f = backend.last(f"/photo-validations/{job['job_id']}/failure")
+    assert f["error_code"] == "AI_PROCESSING_ERROR" and f["retryable"] is True
+    assert not [p for p, _, _ in backend.posts if p.endswith("/result")]
+
+
+def test_lease_lost_is_skipped(backend):
+    backend.add("embedding")
+    backend.result_status = 409
+    c = client(backend)
+    job = c.claim("embedding")
+    assert W.process(c, "embedding", job, STUB, stub) == "lost"
+
+
+def test_relative_image_url_from_local_backend(backend):
+    job = backend.add("validation", url="/photos/a.jpg")
+    W.run_once(client(backend), STUB, stub)
+    assert backend.last(f"/photo-validations/{job['job_id']}/result")["status"]
+
+
+def test_model_engine_uses_downloaded_photo(backend):
+    """모델 모드: 저장소 없이 내려받은 사진으로 검사·추출하고, 같은 사진의 백본 결과를 공유한다."""
+    from test_model_unit import FakeBackbones
+
+    cfg = copy.deepcopy(load_config(REPO_ROOT / "configs" / "v0.yaml"))
+    cfg["feature_store"]["backend"] = "memory"
+    cfg["encoder"].pop("dims", None)
+    cfg["validator"].pop("head", None)
+    calls = {"n": 0}
+
+    class Counting(FakeBackbones):
+        def clip_image(self, img):
+            calls["n"] += 1
+            return super().clip_image(img)
+
+    eng = Engine(cfg, backbones=Counting(), store=MemoryFeatureStore())
+    impl = SimpleNamespace(validate_photo=lambda p, c: eng.validate_photo(p),
+                           extract_features=lambda p, c: eng.extract_features(p))
+    v = backend.add("validation")
+    e = backend.add("embedding")
+    e["photo_id"] = v["photo_id"]  # 검사를 통과한 같은 사진의 추출 작업
+    W.run_once(client(backend), cfg, impl)
+    assert backend.last("/result")["model_name"] == "parallel-encoder"
+    assert backend.last(f"/photo-validations/{v['job_id']}/result")["model_name"] == "parallel-validator"
+    assert calls["n"] == 1

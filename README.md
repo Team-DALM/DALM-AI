@@ -4,16 +4,20 @@ DALM 앱의 AI 워커(적합성 검사, 요소별 특징 추출, 후보 재정�
 
 - 계획서: `docs/ai-plan.md`
 - 팀 명세: `docs/specs/`
-- 스텁 워커 연동 안내(Backend용): `docs/stub-worker.md`
+- AI 워커 연동 안내(Backend 내부 API 워커, 작업 5종, 저장 권장 컬럼): `docs/stub-worker.md`
 - 모델 v0 설계·차원·보정·평가 기록: `docs/model-v0.md`
+- Backend용 후보 점수 패키지(재정렬과 같은 구현, 의존성 없음): `packages/dalm-scoring`
+- 라벨 코드 → 한국어 표시 이름: `docs/labels-ko.json` (`scripts/export_labels.py`로 생성)
 
 ## 개발
 
 ```bash
 uv sync
 uv run pytest
-docker compose up -d --build   # Redis + 스텁 워커
-uv run python scripts/smoke_send_task.py
+DALM_API_BASE_URL=http://localhost:8000 uv run python -m dalm_ai.http_worker   # Backend 내부 API 연동 워커
+docker compose up -d --build                     # 같은 워커를 Docker로(스텁)
+docker compose --profile celery up -d --build    # Redis + Celery 워커(AI 단독 점검)
+uv run python scripts/smoke_send_task.py         # Celery 작업 5종 호출 점검
 
 # 모델 v0 (처음 실행 때 Hugging Face·DreamSim 가중치를 내려받는다)
 uv run pytest -m model                               # 실제 백본 테스트
@@ -37,6 +41,7 @@ uv run python scripts/train_reranker.py fit                      # 재정렬 가
 | [CLIP ViT-B/16](https://huggingface.co/openai/clip-vit-base-patch16) | zero-shot 라벨·검사 | MIT |
 | [DINOv2-small (registers)](https://huggingface.co/facebook/dinov2-with-registers-small) | 구도 주목 지도 | Apache-2.0 |
 | [Falconsai NSFW](https://huggingface.co/Falconsai/nsfw_image_detection) | 성적 이미지 검사 | Apache-2.0 |
+| Gemini (`gemini-3.5-flash-lite`, API) | 매칭 확정 쌍의 닮은 이유 문장(`ai.explain_match`). 키는 `.env`의 `GEMINI_API_KEY` | Google API 약관 |
 | `weights/validator_head.npz` (직접 학습) | 스크린샷·텍스트·광고 검사 헤드(CLIP 임베딩 위 선형 분류기) | — |
 
 평가 데이터의 출처와 라이선스는 `docs/model-v0.md`에 있습니다. 데이터 원본은 저장소에 넣지 않습니다.

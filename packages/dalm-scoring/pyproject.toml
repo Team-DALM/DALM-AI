@@ -1,0 +1,15 @@
+[project]
+name = "dalm-scoring"
+# reranker 버전과 같다(configs/v0.yaml models.reranker). 가중치·기준이 바뀌면 함께 올린다.
+version = "0.3.1"
+description = "DALM 매칭 후보 점수·설명 문장 (AI 파트 관리, 의존성 없음)"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/dalm_scoring"]

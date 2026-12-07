@@ -16,11 +16,11 @@ class StubInjectedFailure(RuntimeError):
     """설정으로 주입한 장애. 거절이 아니라 작업 실패로 올라가야 한다."""
 
 
-# 임시 라벨 어휘(코드: 한국어 표기). 실제 라벨 체계는 인코더 v1에서 정한다.
-PLACES = {"alley": "골목", "street": "거리", "cafe": "카페", "park": "공원", "seaside": "바닷가", "room": "방"}
-TIMES = {"morning": "아침", "afternoon": "오후", "evening": "저녁", "night": "밤"}
+# 라벨 어휘의 일부(코드: 한국어 표기). 코드는 실제 모델 어휘(configs/vocab_v0.yaml)와 같다.
+PLACES = {"alley": "골목", "street": "거리", "cafe": "카페", "park": "공원", "beach": "바닷가", "room": "방"}
+TIMES = {"morning": "아침", "daytime": "한낮", "evening": "저녁", "night": "밤"}
 OBJECTS = {
-    "umbrella": "우산", "road": "도로", "cup": "컵", "tree": "나무", "cat": "고양이",
+    "umbrella": "우산", "road": "도로", "coffee": "커피", "tree": "나무", "cat": "고양이",
     "bicycle": "자전거", "window": "창문", "flower": "꽃", "bench": "벤치", "streetlight": "가로등",
 }
 MOODS = {"calm": "차분한", "warm": "따뜻한", "lonely": "쓸쓸한", "lively": "활기찬", "nostalgic": "그리운"}
@@ -156,6 +156,7 @@ def extract_features(payload: dict, cfg: dict) -> dict:
         "ai_title": title,
         "vectors": {e: stub_vector(photo_id, e, dims[e]) for e in ELEMENTS},
         "labels": labels,
+        "attributes": {"warm_light": round(_unit(photo_id, "warm_light"), 3)},
         **_model(cfg, "encoder"),
     }
 
@@ -219,5 +220,6 @@ def rerank_candidates(payload: dict, cfg: dict) -> dict:
     return {
         "source_photo_id": source,
         "candidates": candidates,
+        "match_threshold": rcfg["match_threshold"],
         **_model(cfg, "reranker"),
     }

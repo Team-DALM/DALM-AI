@@ -14,7 +14,7 @@ from PIL import Image
 from dalm_ai.contracts import CHECKS, ELEMENTS, representative_rejection
 from dalm_ai.model import features as F
 from dalm_ai.model.image_io import load_image
-from dalm_ai.model.text import Vocab, make_explanation, make_title
+from dalm_ai.model.text import Vocab, make_title
 
 log = logging.getLogger(__name__)
 
@@ -59,6 +59,13 @@ def _require(payload: dict, *keys: str) -> None:
         raise ValueError(f"필수 필드 누락: {missing}")
 
 
+def _storage_key(payload: dict) -> str | None:
+    """storage_key(로컬 개발) 또는 image(HTTP 워커가 받아 둔 사진) 중 하나는 있어야 한다."""
+    if "storage_key" not in payload and payload.get("image") is None:
+        raise ValueError("필수 필드 누락: ['storage_key']")
+    return payload.get("storage_key")
+
+
 def _model(cfg: dict, key: str) -> dict:
     m = cfg["models"][key]
     return {"model_name": m["name"], "model_version": m["version"]}
@@ -81,13 +88,14 @@ class Engine:
 
     # ------------------------------------------------------------ 공유 분석
 
-    def photo(self, photo_id: str, storage_key: str) -> Photo:
-        """사진당 읽기·CLIP 추론 1회를 검사와 추출이 공유한다."""
-        key = f"{photo_id}\x1f{storage_key}"
+    def photo(self, photo_id: str, storage_key: str | None, image: Image.Image | None = None) -> Photo:
+        """사진당 읽기·CLIP 추론 1회를 검사와 추출이 공유한다.
+        image: 이미 받아 둔 사진(HTTP 워커가 image_url에서 내려받음). 사진은 바뀌지 않으므로 photo_id로 캐시한다."""
+        key = f"{photo_id}\x1f@image" if image is not None else f"{photo_id}\x1f{storage_key}"
         if key in self._cache:
             self._cache.move_to_end(key)
             return self._cache[key]
-        img = load_image(storage_key, self.cfg)
+        img = image.copy() if image is not None else load_image(storage_key, self.cfg)
         img.thumbnail((self.cfg["runtime"]["max_side"],) * 2, Image.BICUBIC)
         photo = Photo(img=img, rgb=np.asarray(img), clip=self.bb.clip_image(img))
         self._cache[key] = photo
@@ -173,13 +181,13 @@ class Engine:
 
     def validate_photo(self, payload: dict) -> dict:
         started = time.perf_counter()
-        _require(payload, "job_id", "photo_id", "storage_key", "checks")
+        _require(payload, "job_id", "photo_id", "checks")
         checks = payload["checks"]
         unknown = set(checks) - set(CHECKS)
         if unknown:
             raise ValueError(f"알 수 없는 검사 항목: {sorted(unknown)}")
 
-        photo = self.photo(payload["photo_id"], payload["storage_key"])
+        photo = self.photo(payload["photo_id"], _storage_key(payload), payload.get("image"))
         codes, scores, raw = self.check(photo, checks)
         log.info("validate photo_id=%s codes=%s raw=%s", payload["photo_id"], codes, raw)
 
@@ -194,7 +202,7 @@ class Engine:
     # ------------------------------------------------------------ 특징 추출
 
     def encode(self, photo: Photo) -> tuple[dict, dict, dict]:
-        """(요소별 벡터, 라벨, 내부 정보 {"people": 사람이 보이는지})"""
+        """(요소별 벡터, 라벨, 그 밖의 정보 {"people": 사람이 보이는지, "attributes": {"warm_light": 0~1}})"""
         ecfg = self.cfg["encoder"]
         lcfg = ecfg["labels"]
         v = self.vocab
@@ -235,12 +243,13 @@ class Engine:
             "objects": objects,
             "mood": _top(list(v.moods), mood_p, lcfg["mood_min"], lcfg["mood_max"]),
         }
-        return vectors, labels, {"people": people}
+        attributes = {"warm_light": F.warm_light(photo.rgb, ecfg["light"])}
+        return vectors, labels, {"people": people, "attributes": attributes}
 
     def extract_features(self, payload: dict) -> dict:
-        _require(payload, "photo_id", "storage_key")
+        _require(payload, "photo_id")
         photo_id = payload["photo_id"]
-        vectors, labels, info = self.encode(self.photo(photo_id, payload["storage_key"]))
+        vectors, labels, info = self.encode(self.photo(photo_id, _storage_key(payload), payload.get("image")))
         vectors = {e: [float(x) for x in vectors[e]] for e in ELEMENTS}
         # pgvector 컬럼 차원과 다르면 저장이 실패하므로 설정 실수를 여기서 막는다
         dims = self.cfg["encoder"].get("dims")
@@ -252,95 +261,42 @@ class Engine:
             "ai_title": make_title(photo_id, labels, self.vocab),
             "vectors": vectors,
             "labels": labels,
+            "attributes": info["attributes"],
             **_model(self.cfg, "encoder"),
         }
 
     # ------------------------------------------------------------ 후보 재정렬
 
+    def scorer(self):
+        """재정렬 점수·설명 문장은 Backend와 같은 패키지(dalm_scoring)로 계산한다. 설정은 매번 cfg에서 만든다(가볍다)."""
+        from dalm_scoring import Scorer
+
+        from dalm_ai.scoring_config import build_config
+        return Scorer(build_config(self.cfg, self.vocab))
+
     def element_scores(self, a: dict, b: dict) -> dict:
-        ranges = self.cfg["reranker"]["cosine_range"]
-        return {e: round(soft_score(float(np.dot(a["vectors"][e], b["vectors"][e])), *ranges[e]), 5)
-                for e in ELEMENTS}
+        return self.scorer().element_scores(a, b)
 
     def common_labels(self, a: dict, b: dict) -> dict:
-        """설명 문장에 쓸 두 사진의 공통 라벨. 장면은 둘 다 붙은 라벨만, 사물·분위기는 둘 다 붙은 라벨에 더해
-        한쪽에만 붙었어도 두 사진 모두 확률이 충분한 라벨(벡터에서 복원)을 쓴다. 공통 정도가 큰 순서."""
-        ex = self.cfg["reranker"]["explanation"]
-        v = self.vocab
-        out = {"scene": [c for c in a["labels"]["scene"] if c in b["labels"]["scene"]]}
-        both_people = a.get("people", True) and b.get("people", True)
-        for key, vec, codes, min_p in [("objects", "object_action", list(v.objects), ex["object_shared_min"]),
-                                       ("mood", "mood", list(v.moods), ex["mood_shared_min"])]:
-            pa, pb = _probs(a["vectors"][vec]), _probs(b["vectors"][vec])
-            found = []
-            for c in dict.fromkeys(a["labels"][key] + b["labels"][key]):
-                if key == "objects" and v.entry[c].get("person") and not both_people:
-                    continue
-                exact = c in a["labels"][key] and c in b["labels"][key]
-                shared = min(pa[codes.index(c)], pb[codes.index(c)])
-                if exact or shared >= min_p:
-                    found.append((exact, shared, c))
-            out[key] = [c for _, _, c in sorted(found, reverse=True)]
-            if key == "objects" and not found:
-                # 구체적인 공통 사물이 없으면 상위 묶음(음료·동물 등)으로 한 번 더 본다
-                labeled = set(a["labels"]["objects"]) | set(b["labels"]["objects"])
-                best = None
-                for g, e in v.object_groups.items():
-                    if e.get("person") and not both_people or not labeled & set(e["members"]):
-                        continue
-                    idx = [codes.index(m) for m in e["members"]]
-                    shared = min(pa[idx].sum(), pb[idx].sum())
-                    if shared >= ex["group_shared_min"] and (best is None or shared > best[0]):
-                        best = (shared, g)
-                if best:
-                    out["objects"] = [best[1]]
-        return out
+        return self.scorer().common_labels(a, b)
 
     def rerank_candidates(self, payload: dict) -> dict:
         _require(payload, "source_photo_id", "candidate_photo_ids")
-        rcfg = self.cfg["reranker"]
         source_id = payload["source_photo_id"]
         source = self.store.get(source_id)
         if source is None:
             raise FeaturesNotFound(f"기준 사진 특징 없음: {source_id}")
-
-        weights = rcfg["weights"]
-        candidates = []
+        cands = []
         for cand_id in payload["candidate_photo_ids"]:
             cand = self.store.get(cand_id)
             if cand is None:
                 log.warning("후보 특징 없음, 제외: %s", cand_id)
                 continue
-            scores = self.element_scores(source, cand)
-            if scores["scene"] < rcfg["scene_min"]:
-                continue
-            final = sum(weights[e] * scores[e] for e in ELEMENTS) / sum(weights.values())
-            ranked = sorted(ELEMENTS, key=lambda e: scores[e], reverse=True)
-            factors = ranked[:2] + [e for e in ranked[2:3] if scores[e] >= rcfg["factor_min_score"]]
-            candidates.append({
-                "photo_id": cand_id,
-                "final_score": round(final, 5),
-                "scores": scores,
-                "explanation_factors": factors,
-                "explanation": make_explanation(factors, self.common_labels(source, cand), self.vocab),
-            })
-
-        candidates.sort(key=lambda c: c["final_score"], reverse=True)
-        return {"source_photo_id": source_id, "candidates": candidates, **_model(self.cfg, "reranker")}
-
-
-def soft_score(cos, lo: float, hi: float):
-    """코사인 → 0~1. lo(무작위 쌍 중앙값) 이하 0, hi(무작위 쌍 상위 1%)에서 0.9, 그 위로는 1에 점점 가까워진다.
-    선형 변환 후 1에서 자르면 후보가 많을 때 상위 후보가 모두 1.0이 돼 재정렬에서 구분되지 않는다."""
-    x = np.maximum(0.0, (np.asarray(cos, dtype=np.float64) - lo) / (hi - lo))
-    return 1.0 - 10.0 ** (-x)
-
-
-def _probs(vec) -> np.ndarray:
-    """L2 정규화된 확률 벡터(object_action·mood) → 확률. p/‖p‖의 합으로 나누면 원래 확률이 된다."""
-    v = np.asarray(vec, dtype=np.float64)
-    total = v.sum()
-    return v / total if total > 0 else v
+            cands.append({"photo_id": cand_id, **cand})
+        scorer = self.scorer()
+        # match_threshold: 매칭 확정 기준(Backend가 씀). 임계값이 바뀌면 reranker minor 버전과 함께 바뀐다.
+        return {"source_photo_id": source_id, "candidates": scorer.rank(source, cands),
+                "match_threshold": scorer.match_threshold, **_model(self.cfg, "reranker")}
 
 
 def _top(codes: list[str], probs: np.ndarray, min_p: float, k: int) -> list[str]:

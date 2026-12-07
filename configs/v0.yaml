@@ -10,9 +10,17 @@
 #     스크린샷·텍스트·광고는 CLIP 임베딩 위 학습 헤드(weights/validator_head.npz)와 zero-shot을 반반 섞어 판정,
 #     일상 활동 프롬프트 추가(폭력 오탐). 확인용 세트: 재현율 0.858 → 0.936, COCO 일상 사진 오차단 2.5% → 1.1%,
 #     팀 일상 사진 오차단 0 유지.
+#   encoder 1.1.0 (12/07) 사진별 attributes.warm_light(따뜻한 빛 0~1) 추가. 벡터는 그대로라 minor.
+#   summarizer 0.1.0 (12/07) 한 달 요약 작업 ai.summarize_moments 추가(템플릿, 라벨 집계).
+#   explainer 0.1.0 (12/08) 매칭 확정 쌍의 닮은 이유 문장 ai.explain_match 추가(Gemini VLM, 지시문 v2, 실패 시 템플릿).
 #   reranker 0.3.0 (11/29) 새 scene 벡터에 맞춰 cosine_range.scene 재보정. 점수 변환을 상한에서 자르지 않는 형태로
 #     바꿈(후보가 많으면 상위 후보가 모두 1.0이 되던 문제). 가중치를 TLL 학습·탐색으로 정함: 동일 가중이 TLL 얼굴 없는 쌍
 #     R@10을 0.362 → 0.265로 떨어뜨리고 있었다. scene 0.9·composition 0.05·mood 0.05 (scripts/train_reranker.py).
+#   reranker 0.3.1 (12/08) 응답에 match_threshold(매칭 확정 기준 0.75) 추가. 점수는 그대로.
+#   (워커) 12/08 Backend 내부 API 연동 워커(dalm_ai.http_worker) 추가: claim → image_url 다운로드 → result/failure.
+#     모델 결과와 무관해 버전 그대로.
+#   (워커) 12/08 재정렬 점수·설명 문장을 Backend와 같이 쓰는 패키지(packages/dalm-scoring)로 옮김. 점수는 내적 합산을
+#     정확히(fsum) 해 소수 5자리 반올림이 일부 쌍에서 1e-5 달라짐, 동점은 photo_id 순. 팀 사진 3,540쌍 설명·요소 동일.
 
 mode: model
 
@@ -22,12 +30,16 @@ celery:
     validate_photo: ai.validate_photo
     extract_features: ai.extract_features
     rerank_candidates: ai.rerank_candidates
+    summarize_moments: ai.summarize_moments
+    explain_match: ai.explain_match
   result_expires_s: 86400
 
 models:
   validator: {name: parallel-validator, version: 0.3.0}
-  encoder: {name: parallel-encoder, version: 1.0.0}
-  reranker: {name: parallel-reranker, version: 0.3.0}
+  encoder: {name: parallel-encoder, version: 1.1.0}
+  reranker: {name: parallel-reranker, version: 0.3.1}
+  summarizer: {name: parallel-summarizer, version: 0.1.0}
+  explainer: {name: parallel-explainer, version: 0.1.0}
 
 runtime:
   device: cpu          # cpu | mps | cuda
@@ -35,8 +47,16 @@ runtime:
   cache_size: 32       # 검사·추출이 백본 결과를 공유하는 사진 수(프로세스 내 LRU)
   max_side: 1024       # 읽은 원본을 이 크기로 줄여 모든 처리에 쓴다
 
+http_worker:                 # Backend 내부 API 연동(python -m dalm_ai.http_worker). 주소·키는 환경변수
+  kinds: [validation, embedding]
+  poll_s: 2                  # 대기 작업이 없을 때 다시 묻는 간격
+  max_backoff_s: 60          # Backend 연결 실패 시 최대 대기
+  api_timeout_s: 30
+  download_timeout_s: 20     # 서명 주소 유효시간(Backend 15분)보다 충분히 짧게
+  max_image_bytes: 31457280  # 30MiB, Backend 업로드 상한과 같음
+
 storage:
-  backend: local       # Backend와 Object Storage 접근 방식 합의 전까지 로컬 디렉터리
+  backend: local       # 개발용 로컬 폴더. 운영(http_worker)은 Backend가 주는 image_url에서 받는다
   root: data/storage   # storage_key는 이 경로 기준 상대 경로
 
 feature_store:
@@ -127,6 +147,9 @@ encoder:
     prompts: ["a photo of people, a crowd or a performer", a photo of an animal or animals, a photo of food on a table,
               "a photo of a landscape, a building or objects"]
     animal: 1                 # prompts에서 동물 프롬프트의 위치
+  # 따뜻한 빛: Lab a*b*에서 axis_deg(주황) 방향 평균 투영 → 시그모이드((x − center) / scale). 회색 0.5.
+  # 팀 사진 390장: 중앙값 약 0.55, 상위 10% 약 0.9, 하위 10% 약 0.2 (푸른 하늘·눈·수족관 낮음, 노을·조명 높음)
+  light: {long_side: 128, min_l: 15, axis_deg: 55, center: 0.0, scale: 8.0}
   labels:
     place_min: 0.30
     time_min: 0.50
@@ -168,7 +191,29 @@ reranker:
     object_shared_min: 0.08
     mood_shared_min: 0.12
     group_shared_min: 0.12    # 상위 묶음(vocab object_groups)의 확률 합 기준
-  # 매칭 확정 기준(MATCH-02 "최종 점수가 기준 이상인 최상위 후보"). Backend가 쓰는 값이라 워커 응답에는 영향 없음.
+  # 매칭 확정 기준(MATCH-02 "최종 점수가 기준 이상인 최상위 후보"). 재정렬 응답 match_threshold로 Backend에 전달.
   # 라벨 없이 정한 임시값: 팀 사진 다른 사람끼리 무작위 쌍의 상위 약 3%, TLL 얼굴 없는 진짜 짝의 54%가 넘는 점수.
   # 팀 사진 390장 기준으로 84%가 후보를 1개 이상 가진다. DALM 평가셋이 생기면 Precision 0.80 기준으로 다시 정한다.
   match_threshold: 0.75
+
+summary:
+  vocab: configs/vocab_v0.yaml
+  min_moments: 3        # 이보다 적으면 status NOT_ENOUGH (앱은 "기록이 쌓이면…" 카드)
+  warm_min: 0.60        # 따뜻한 빛 평균이 이 이상이면 "빛이 머무는"
+  cool_max: 0.40        # 이 이하면 "푸른 빛이 감도는"
+  top_n: 3              # top_scenes·top_moods·top_times 개수
+  max_tags: 4
+
+explainer:
+  # ai.explain_match: 매칭이 확정된 두 사진을 VLM에 보내 닮은 이유 한 문장. 실패하면 템플릿 문장(매칭은 멈추지 않음).
+  # 사진이 Google로 전송되므로 결제 계정이 연결된 유료 등급 프로젝트의 키만 쓴다(무료 등급은 데이터가 제품 개선에 쓰임).
+  enabled: true
+  provider: gemini
+  model: gemini-3.5-flash-lite      # 한 번 약 1.25원(입력 약 2,500토큰), 응답 약 1.5초 (2026-12 측정)
+  thinking: {thinking_level: minimal}
+  prompt: configs/prompts/explain_match_v2.yaml
+  image_side: 768                   # 보내기 전 긴 변. 토큰 수는 크기와 무관하게 사진당 약 1,100
+  max_output_tokens: 300
+  timeout_s: 5
+  daily_limit: 2000                 # 하루 호출 상한(약 2,500원). 넘으면 템플릿
+  cache_ttl_s: 2592000              # 같은 쌍의 VLM 문장 보관 30일

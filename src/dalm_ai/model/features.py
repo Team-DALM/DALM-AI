@@ -127,3 +127,18 @@ def composition_vector(attn: np.ndarray, rgb: np.ndarray, ccfg: dict) -> np.ndar
         w["saliency"] * saliency_block(attn, ccfg["saliency_grid"]),
         w["edges"] * edge_orientation(rgb, ccfg["edge_grid"], ccfg["edge_bins"], ccfg["edge_long_side"]),
     ]))
+
+
+# ---------------------------------------------------------------- 빛
+
+def warm_light(rgb: np.ndarray, lcfg: dict) -> float:
+    """따뜻한 빛 점수 0~1. Lab a*b* 평면에서 주황(약 55°) 방향으로의 평균 투영을 시그모이드로 누른다.
+    회색(중립)은 0.5, 노을·백열등·붉은 조명은 1에 가깝고, 푸른 하늘·눈·수족관은 0에 가깝다."""
+    lab = _lab(resize_long(rgb, lcfg["long_side"])).reshape(-1, 3)
+    lum, a, b = lab.T
+    mask = lum > lcfg["min_l"]  # 너무 어두운 픽셀은 색을 믿기 어렵다
+    if not mask.any():
+        return 0.5
+    ang = np.radians(lcfg["axis_deg"])
+    proj = float((a[mask] * np.cos(ang) + b[mask] * np.sin(ang)).mean())
+    return round(1.0 / (1.0 + np.exp(-(proj - lcfg["center"]) / lcfg["scale"])), 3)

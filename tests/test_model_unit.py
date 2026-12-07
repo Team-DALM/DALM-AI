@@ -222,6 +222,7 @@ def test_extract_contract_and_idempotent(engine, cfg):
     for v in a["vectors"].values():
         assert np.isclose(np.linalg.norm(v), 1, atol=1e-5)
     assert set(a["labels"]) == {"scene", "objects", "mood"}
+    assert 0 <= a["attributes"]["warm_light"] <= 1
     assert 0 < len(a["ai_title"]) <= 100
     assert engine.store.get("p0")["vectors"] == a["vectors"]
 
@@ -237,7 +238,7 @@ def test_rerank(engine, cfg):
         engine.extract_features({"photo_id": f"p{i}", "storage_key": f"p{i}.jpg"})
     cfg["reranker"]["scene_min"] = 0.0
     res = engine.rerank_candidates({"source_photo_id": "p0", "candidate_photo_ids": ["p1", "p2", "p3", "missing"]})
-    assert res["model_name"] == "parallel-reranker"
+    assert res["model_name"] == "parallel-reranker" and res["match_threshold"] == cfg["reranker"]["match_threshold"]
     assert [c["photo_id"] for c in res["candidates"]] != [] and "missing" not in [c["photo_id"] for c in res["candidates"]]
     finals = [c["final_score"] for c in res["candidates"]]
     assert finals == sorted(finals, reverse=True)
@@ -259,9 +260,9 @@ def test_rerank_without_source_features_fails(engine):
 
 
 def test_soft_score_is_monotonic_and_unsaturated():
-    from dalm_ai.model.service import soft_score
+    from dalm_scoring import soft_score
     lo, hi = 0.2, 0.5
-    xs = soft_score(np.array([0.0, 0.2, 0.35, 0.5, 0.6, 0.8, 1.0]), lo, hi)
+    xs = np.array([soft_score(c, lo, hi) for c in [0.0, 0.2, 0.35, 0.5, 0.6, 0.8, 1.0]])
     assert xs[0] == xs[1] == 0.0 and np.isclose(xs[3], 0.9)
     assert np.all(np.diff(xs[1:]) > 0) and xs[-1] < 1.0  # 상한 위에서도 순서가 살아 있다
 

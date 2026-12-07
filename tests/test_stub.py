@@ -104,6 +104,7 @@ def test_rerank_shape_and_ranges(cfg):
     res = rerank(cfg)
     assert res["source_photo_id"] == "src"
     assert res["model_name"] == "parallel-reranker"
+    assert res["match_threshold"] == 0.75
     assert res["candidates"], "기본 설정에서 후보가 하나 이상은 남아야 함"
     finals = [c["final_score"] for c in res["candidates"]]
     assert finals == sorted(finals, reverse=True)

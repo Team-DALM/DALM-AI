@@ -1,0 +1,662 @@
+{
+ "model_name": "parallel-reranker",
+ "model_version": "0.3.1",
+ "encoder": {
+  "name": "parallel-encoder",
+  "major": 1,
+  "dims": {
+   "scene": 1792,
+   "object_action": 61,
+   "composition": 108,
+   "color": 72,
+   "mood": 10
+  }
+ },
+ "weights": {
+  "scene": 0.9,
+  "object_action": 0.0,
+  "composition": 0.05,
+  "color": 0.0,
+  "mood": 0.05
+ },
+ "cosine_range": {
+  "scene": [
+   0.208,
+   0.539
+  ],
+  "object_action": [
+   0.308,
+   0.954
+  ],
+  "composition": [
+   0.567,
+   0.865
+  ],
+  "color": [
+   0.736,
+   0.948
+  ],
+  "mood": [
+   0.75,
+   0.969
+  ]
+ },
+ "scene_min": 0.46,
+ "factor_min_score": 0.75,
+ "match_threshold": 0.75,
+ "explanation": {
+  "object_shared_min": 0.08,
+  "mood_shared_min": 0.12,
+  "group_shared_min": 0.12
+ },
+ "vocab": {
+  "object_codes": [
+   "umbrella",
+   "coffee",
+   "drink",
+   "food",
+   "dessert",
+   "book",
+   "laptop",
+   "phone",
+   "cat",
+   "dog",
+   "bird",
+   "waterfowl",
+   "fish",
+   "horse",
+   "farm_animal",
+   "deer",
+   "small_animal",
+   "wild_animal",
+   "insect",
+   "flower",
+   "tree",
+   "potted_plant",
+   "fallen_leaves",
+   "clouds",
+   "sun",
+   "moon",
+   "streetlight",
+   "neon_sign",
+   "string_lights",
+   "candle",
+   "window",
+   "door",
+   "chair",
+   "bench",
+   "table",
+   "bed",
+   "bicycle",
+   "car",
+   "bus",
+   "train",
+   "road",
+   "building",
+   "bridge",
+   "water",
+   "waves",
+   "puddle",
+   "snow",
+   "shoes",
+   "bag",
+   "hand",
+   "shadow",
+   "mirror",
+   "person",
+   "crowd",
+   "walking",
+   "sitting",
+   "running",
+   "eating",
+   "reading",
+   "cycling",
+   "sleeping"
+  ],
+  "mood_codes": [
+   "calm",
+   "warm",
+   "lonely",
+   "lively",
+   "nostalgic",
+   "dreamy",
+   "cheerful",
+   "gloomy",
+   "fresh",
+   "romantic"
+  ],
+  "entries": {
+   "alley": {
+    "kind": "place",
+    "ko": "골목"
+   },
+   "street": {
+    "kind": "place",
+    "ko": "거리"
+   },
+   "cafe": {
+    "kind": "place",
+    "ko": "카페"
+   },
+   "restaurant": {
+    "kind": "place",
+    "ko": "식당"
+   },
+   "room": {
+    "kind": "place",
+    "ko": "방"
+   },
+   "kitchen": {
+    "kind": "place",
+    "ko": "부엌"
+   },
+   "office": {
+    "kind": "place",
+    "ko": "사무실"
+   },
+   "classroom": {
+    "kind": "place",
+    "ko": "강의실"
+   },
+   "library": {
+    "kind": "place",
+    "ko": "도서관"
+   },
+   "campus": {
+    "kind": "place",
+    "ko": "캠퍼스"
+   },
+   "park": {
+    "kind": "place",
+    "ko": "공원"
+   },
+   "playground": {
+    "kind": "place",
+    "ko": "놀이터"
+   },
+   "forest": {
+    "kind": "place",
+    "ko": "숲"
+   },
+   "mountain": {
+    "kind": "place",
+    "ko": "산"
+   },
+   "field": {
+    "kind": "place",
+    "ko": "들판"
+   },
+   "beach": {
+    "kind": "place",
+    "ko": "바닷가"
+   },
+   "riverside": {
+    "kind": "place",
+    "ko": "강가"
+   },
+   "bridge_view": {
+    "kind": "place",
+    "ko": "다리 위"
+   },
+   "subway": {
+    "kind": "place",
+    "ko": "지하철"
+   },
+   "bus_interior": {
+    "kind": "place",
+    "ko": "버스 안"
+   },
+   "rooftop": {
+    "kind": "place",
+    "ko": "옥상"
+   },
+   "market": {
+    "kind": "place",
+    "ko": "시장"
+   },
+   "store": {
+    "kind": "place",
+    "ko": "가게"
+   },
+   "stairs": {
+    "kind": "place",
+    "ko": "계단"
+   },
+   "window_side": {
+    "kind": "place",
+    "ko": "창가"
+   },
+   "sky_view": {
+    "kind": "place",
+    "ko": "하늘"
+   },
+   "morning": {
+    "kind": "time",
+    "ko": "아침"
+   },
+   "daytime": {
+    "kind": "time",
+    "ko": "한낮"
+   },
+   "evening": {
+    "kind": "time",
+    "ko": "저녁"
+   },
+   "night": {
+    "kind": "time",
+    "ko": "밤"
+   },
+   "indoor_light": {
+    "kind": "time",
+    "ko": "실내"
+   },
+   "clear": {
+    "kind": "weather",
+    "ko": "맑은 날",
+    "adj": "맑은"
+   },
+   "indoor": {
+    "kind": "weather",
+    "ko": "실내",
+    "adj": "실내"
+   },
+   "cloudy": {
+    "kind": "weather",
+    "ko": "흐린 날",
+    "adj": "흐린"
+   },
+   "rainy": {
+    "kind": "weather",
+    "ko": "비 오는 날",
+    "adj": "비 오는"
+   },
+   "snowy": {
+    "kind": "weather",
+    "ko": "눈 오는 날",
+    "adj": "눈 오는"
+   },
+   "foggy": {
+    "kind": "weather",
+    "ko": "안개 낀 날",
+    "adj": "안개 낀"
+   },
+   "umbrella": {
+    "kind": "object",
+    "ko": "우산"
+   },
+   "coffee": {
+    "kind": "object",
+    "ko": "커피"
+   },
+   "drink": {
+    "kind": "object",
+    "ko": "음료"
+   },
+   "food": {
+    "kind": "object",
+    "ko": "음식"
+   },
+   "dessert": {
+    "kind": "object",
+    "ko": "디저트"
+   },
+   "book": {
+    "kind": "object",
+    "ko": "책"
+   },
+   "laptop": {
+    "kind": "object",
+    "ko": "노트북"
+   },
+   "phone": {
+    "kind": "object",
+    "ko": "휴대폰"
+   },
+   "cat": {
+    "kind": "object",
+    "ko": "고양이"
+   },
+   "dog": {
+    "kind": "object",
+    "ko": "강아지"
+   },
+   "bird": {
+    "kind": "object",
+    "ko": "새"
+   },
+   "waterfowl": {
+    "kind": "object",
+    "ko": "물새"
+   },
+   "fish": {
+    "kind": "object",
+    "ko": "물고기"
+   },
+   "horse": {
+    "kind": "object",
+    "ko": "말"
+   },
+   "farm_animal": {
+    "kind": "object",
+    "ko": "가축"
+   },
+   "deer": {
+    "kind": "object",
+    "ko": "사슴"
+   },
+   "small_animal": {
+    "kind": "object",
+    "ko": "작은 동물"
+   },
+   "wild_animal": {
+    "kind": "object",
+    "ko": "야생 동물"
+   },
+   "insect": {
+    "kind": "object",
+    "ko": "곤충"
+   },
+   "flower": {
+    "kind": "object",
+    "ko": "꽃"
+   },
+   "tree": {
+    "kind": "object",
+    "ko": "나무"
+   },
+   "potted_plant": {
+    "kind": "object",
+    "ko": "화분"
+   },
+   "fallen_leaves": {
+    "kind": "object",
+    "ko": "낙엽"
+   },
+   "clouds": {
+    "kind": "object",
+    "ko": "구름"
+   },
+   "sun": {
+    "kind": "object",
+    "ko": "해"
+   },
+   "moon": {
+    "kind": "object",
+    "ko": "달"
+   },
+   "streetlight": {
+    "kind": "object",
+    "ko": "가로등"
+   },
+   "neon_sign": {
+    "kind": "object",
+    "ko": "네온사인"
+   },
+   "string_lights": {
+    "kind": "object",
+    "ko": "불빛"
+   },
+   "candle": {
+    "kind": "object",
+    "ko": "촛불"
+   },
+   "window": {
+    "kind": "object",
+    "ko": "창문"
+   },
+   "door": {
+    "kind": "object",
+    "ko": "문"
+   },
+   "chair": {
+    "kind": "object",
+    "ko": "의자"
+   },
+   "bench": {
+    "kind": "object",
+    "ko": "벤치"
+   },
+   "table": {
+    "kind": "object",
+    "ko": "테이블"
+   },
+   "bed": {
+    "kind": "object",
+    "ko": "침대"
+   },
+   "bicycle": {
+    "kind": "object",
+    "ko": "자전거"
+   },
+   "car": {
+    "kind": "object",
+    "ko": "자동차"
+   },
+   "bus": {
+    "kind": "object",
+    "ko": "버스"
+   },
+   "train": {
+    "kind": "object",
+    "ko": "열차"
+   },
+   "road": {
+    "kind": "object",
+    "ko": "도로"
+   },
+   "building": {
+    "kind": "object",
+    "ko": "건물"
+   },
+   "bridge": {
+    "kind": "object",
+    "ko": "다리"
+   },
+   "water": {
+    "kind": "object",
+    "ko": "물"
+   },
+   "waves": {
+    "kind": "object",
+    "ko": "파도"
+   },
+   "puddle": {
+    "kind": "object",
+    "ko": "물웅덩이"
+   },
+   "snow": {
+    "kind": "object",
+    "ko": "눈"
+   },
+   "shoes": {
+    "kind": "object",
+    "ko": "신발"
+   },
+   "bag": {
+    "kind": "object",
+    "ko": "가방"
+   },
+   "hand": {
+    "kind": "object",
+    "ko": "손"
+   },
+   "shadow": {
+    "kind": "object",
+    "ko": "그림자"
+   },
+   "mirror": {
+    "kind": "object",
+    "ko": "거울"
+   },
+   "person": {
+    "kind": "object",
+    "ko": "사람",
+    "person": true
+   },
+   "crowd": {
+    "kind": "object",
+    "ko": "사람들",
+    "person": true
+   },
+   "walking": {
+    "kind": "object",
+    "ko": "걷는 사람",
+    "person": true
+   },
+   "sitting": {
+    "kind": "object",
+    "ko": "앉아 있는 사람",
+    "person": true
+   },
+   "running": {
+    "kind": "object",
+    "ko": "달리는 사람",
+    "person": true
+   },
+   "eating": {
+    "kind": "object",
+    "ko": "식사하는 모습",
+    "person": true
+   },
+   "reading": {
+    "kind": "object",
+    "ko": "책 읽는 모습",
+    "person": true
+   },
+   "cycling": {
+    "kind": "object",
+    "ko": "자전거 타는 사람",
+    "person": true
+   },
+   "sleeping": {
+    "kind": "object",
+    "ko": "잠든 모습",
+    "person": true
+   },
+   "calm": {
+    "kind": "mood",
+    "ko": "차분한",
+    "conj": "차분하고",
+    "pred": "차분해요"
+   },
+   "warm": {
+    "kind": "mood",
+    "ko": "따뜻한",
+    "conj": "따뜻하고",
+    "pred": "따뜻해요"
+   },
+   "lonely": {
+    "kind": "mood",
+    "ko": "쓸쓸한",
+    "conj": "쓸쓸하고",
+    "pred": "쓸쓸해요"
+   },
+   "lively": {
+    "kind": "mood",
+    "ko": "활기찬",
+    "conj": "활기차고",
+    "pred": "활기차요"
+   },
+   "nostalgic": {
+    "kind": "mood",
+    "ko": "그리운",
+    "conj": "그립고",
+    "pred": "그리워요"
+   },
+   "dreamy": {
+    "kind": "mood",
+    "ko": "몽환적인",
+    "conj": "몽환적이고",
+    "pred": "몽환적이에요"
+   },
+   "cheerful": {
+    "kind": "mood",
+    "ko": "즐거운",
+    "conj": "즐겁고",
+    "pred": "즐거워요"
+   },
+   "gloomy": {
+    "kind": "mood",
+    "ko": "우울한",
+    "conj": "우울하고",
+    "pred": "우울해요"
+   },
+   "fresh": {
+    "kind": "mood",
+    "ko": "상쾌한",
+    "conj": "상쾌하고",
+    "pred": "상쾌해요"
+   },
+   "romantic": {
+    "kind": "mood",
+    "ko": "낭만적인",
+    "conj": "낭만적이고",
+    "pred": "낭만적이에요"
+   }
+  },
+  "object_groups": {
+   "beverage": {
+    "ko": "음료",
+    "members": [
+     "coffee",
+     "drink"
+    ]
+   },
+   "animal": {
+    "ko": "동물",
+    "members": [
+     "cat",
+     "dog",
+     "bird",
+     "waterfowl",
+     "fish",
+     "horse",
+     "farm_animal",
+     "deer",
+     "small_animal",
+     "wild_animal",
+     "insect"
+    ]
+   },
+   "sweets": {
+    "ko": "먹을거리",
+    "members": [
+     "food",
+     "dessert"
+    ]
+   },
+   "lights": {
+    "ko": "불빛",
+    "members": [
+     "streetlight",
+     "neon_sign",
+     "string_lights",
+     "candle"
+    ]
+   },
+   "vehicle": {
+    "ko": "탈것",
+    "members": [
+     "bicycle",
+     "car",
+     "bus",
+     "train"
+    ]
+   },
+   "people": {
+    "ko": "사람들",
+    "members": [
+     "person",
+     "crowd",
+     "walking",
+     "sitting",
+     "running",
+     "eating",
+     "reading",
+     "cycling"
+    ],
+    "person": true
+   }
+  }
+ }
+}
