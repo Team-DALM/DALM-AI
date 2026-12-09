@@ -75,7 +75,7 @@ AI 워커는 두 모드로 뜹니다. 호출 방법과 응답 형식은 같습�
 | 큐 | `ai` | `celery.queue` |
 | 결과 전달 | Celery result backend(Redis), Backend가 `AsyncResult.get()`으로 받음 | 환경변수 |
 | 직렬화 | JSON, 인자는 계약 JSON dict 하나 | — |
-| 벡터 차원 | scene 1792, object_action 61, composition 108, color 72, mood 10 (모델 encoder 1.1.0과 같음) | `encoder.dims` |
+| 벡터 차원 | scene 1792, object_action 61, composition 108, color 72, mood 10 (모델 encoder 1.2.0과 같음) | `encoder.dims` |
 | 모델명 접두어 | `parallel-` | `models` |
 
 바꾸고 싶은 게 있으면 알려 주세요. 대부분 설정 파일만 고치면 됩니다.

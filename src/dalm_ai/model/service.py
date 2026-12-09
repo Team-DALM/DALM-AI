@@ -15,6 +15,7 @@ from dalm_ai.contracts import CHECKS, ELEMENTS, representative_rejection
 from dalm_ai.model import features as F
 from dalm_ai.model.image_io import load_image
 from dalm_ai.model.text import Vocab, make_title
+from dalm_ai.title import vlm_title
 
 log = logging.getLogger(__name__)
 
@@ -249,16 +250,23 @@ class Engine:
     def extract_features(self, payload: dict) -> dict:
         _require(payload, "photo_id")
         photo_id = payload["photo_id"]
-        vectors, labels, info = self.encode(self.photo(photo_id, _storage_key(payload), payload.get("image")))
+        photo = self.photo(photo_id, _storage_key(payload), payload.get("image"))
+        vectors, labels, info = self.encode(photo)
         vectors = {e: [float(x) for x in vectors[e]] for e in ELEMENTS}
         # pgvector 컬럼 차원과 다르면 저장이 실패하므로 설정 실수를 여기서 막는다
         dims = self.cfg["encoder"].get("dims")
         if dims and any(len(vectors[e]) != dims[e] for e in ELEMENTS):
             raise RuntimeError(f"벡터 차원 불일치: { {e: len(vectors[e]) for e in ELEMENTS} } != {dims}")
         self.store.put(photo_id, {"vectors": vectors, "labels": labels, "people": info["people"]})
+        # 제목: VLM이 우선, 못 받으면(꺼짐·키 없음·상한·시간 초과·오류·검사 실패) 라벨 템플릿
+        title, reason = vlm_title(photo_id, photo.img, labels, self.vocab, self.cfg)
+        if title is None:
+            title = make_title(photo_id, labels, self.vocab)
+            if reason != "disabled":
+                log.info("ai_title 템플릿 대체 photo_id=%s reason=%s", photo_id, reason)
         return {
             "photo_id": photo_id,
-            "ai_title": make_title(photo_id, labels, self.vocab),
+            "ai_title": title,
             "vectors": vectors,
             "labels": labels,
             "attributes": info["attributes"],

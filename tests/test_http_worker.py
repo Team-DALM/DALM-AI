@@ -175,6 +175,7 @@ def test_model_engine_uses_downloaded_photo(backend):
     cfg["feature_store"]["backend"] = "memory"
     cfg["encoder"].pop("dims", None)
     cfg["validator"].pop("head", None)
+    cfg["titler"]["enabled"] = False
     calls = {"n": 0}
 
     class Counting(FakeBackbones):

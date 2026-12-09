@@ -41,6 +41,7 @@ def engine(tmp_path_factory):
 
     cfg = copy.deepcopy(load_config(REPO_ROOT / "configs" / "v0.yaml"))
     cfg["storage"]["root"] = str(root)
+    cfg["titler"]["enabled"] = False  # VLM 제목은 외부 호출이라 끈다
     return Engine(cfg, store=MemoryFeatureStore())
 
 

@@ -57,6 +57,7 @@ def cfg(tmp_path):
     c["feature_store"]["backend"] = "memory"
     c["encoder"].pop("dims", None)  # 가짜 백본은 차원이 다르다
     c["validator"].pop("head", None)  # 학습 헤드는 실제 CLIP(512) 기준 → 헤드 테스트는 따로
+    c["titler"]["enabled"] = False  # VLM 제목은 test_title.py에서(키가 있어도 외부 호출 안 함)
     return c
 
 
