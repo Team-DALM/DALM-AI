@@ -1,0 +1,12 @@
+[Unit]
+Description=Deploy a CI-verified DALM-AI main commit on OCI
+Wants=network-online.target
+After=network-online.target docker.service dalm-sydney-tunnel.service
+Requires=docker.service dalm-sydney-tunnel.service
+
+[Service]
+Type=oneshot
+User=ubuntu
+ExecStart=/usr/local/sbin/dalm-sydney-worker-deploy
+TimeoutStartSec=30min
+UMask=0077
