@@ -104,3 +104,9 @@ dalm-ai/
 | `docs/model-v0.md` | 모델 v0 설계, 차원, 보정, 평가 기록 |
 | `docs/labels-ko.json` | 라벨 코드 → 한국어 표시 이름 (`scripts/export_labels.py`로 생성) |
 | `packages/dalm-scoring/` | Backend용 후보 점수 패키지 (재정렬과 같은 구현) |
+
+## OCI 운영 배포
+
+GitHub Actions는 PR과 `main`에서 잠금 파일 기준 의존성을 설치하고 워커 테스트를 실행합니다. OCI의 `dalm-sydney-worker-deploy.timer`가 같은 커밋의 `main` push CI 성공을 확인한 뒤 운영 워커를 교체합니다.
+
+운영 호스트의 기존 `~/dalm-sydney/worker/.env`, Compose 네트워크 설정, 모델 캐시를 사용합니다. 새 워커가 모델을 로드하고 백엔드 작업 조회에 성공하지 못하면 직전 이미지와 커밋으로 복구합니다. 배포 기록은 `journalctl -u dalm-sydney-worker-deploy.service`에서 확인합니다. 실패한 커밋을 수정하면 다음 CI 통과 커밋으로 다시 배포합니다.

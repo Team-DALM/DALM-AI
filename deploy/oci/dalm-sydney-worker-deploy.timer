@@ -1,0 +1,10 @@
+[Unit]
+Description=Check for a CI-verified DALM-AI main commit
+
+[Timer]
+OnBootSec=4min
+OnUnitInactiveSec=5min
+RandomizedDelaySec=20s
+
+[Install]
+WantedBy=timers.target
