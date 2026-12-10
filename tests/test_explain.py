@@ -29,7 +29,8 @@ class FakeClient:
                                usage_metadata=SimpleNamespace(prompt_token_count=2500, candidates_token_count=60))
 
 
-GOOD = {"evidence_a": "창가의 컵", "evidence_b": "창가의 컵", "sentence": "두 사진 모두 비 오는 창가에 컵이 놓여 있어요."}
+GOOD = {"evidence_a": "창가의 컵", "evidence_b": "창가의 컵", "sentence": "두 사진 모두 비 오는 창가에 컵이 놓여 있어요.",
+        "ok_a": True, "ok_b": True}  # 같은 가짜 응답을 문장 생성과 사실 확인이 함께 쓴다
 
 
 @pytest.fixture
@@ -67,7 +68,7 @@ def test_vlm_sentence_is_returned_and_cached(cfg):
     # 같은 쌍(순서가 바뀌어도)은 다시 부르지 않고 같은 문장
     again = run(cfg, payload(source_photo_id="b", candidate_photo_id="a", source_storage_key="b.jpg",
                              candidate_storage_key="a.jpg"), client=client, cache=cache)
-    assert again["explanation"] == GOOD["sentence"] and len(client.calls) == 1
+    assert again["explanation"] == GOOD["sentence"] and len(client.calls) == 2  # 생성 + 사실 확인 한 번씩
 
 
 @pytest.mark.parametrize("sentence", [
@@ -81,6 +82,37 @@ def test_invalid_reply_falls_back_to_template(cfg, sentence):
     res = run(cfg, client=FakeClient({**GOOD, "sentence": sentence}))
     assert res["source"] == "TEMPLATE" and res["fallback_reason"] == "invalid"
     assert res["explanation"] == "두 사진 모두 창가를 담고 있어요."
+
+
+def test_unverified_sentence_falls_back_to_factor_sentence(cfg):
+    """운영 사례: 방어회와 인형 사진에 한쪽에만 있는 '생선회'를 공통점처럼 쓴 문장."""
+    wrong = {"sentence": "둥근 접시에 담긴 생선회를 두 사람 모두 마주했어요.", "evidence_a": "회", "evidence_b": "회"}
+    replies = iter([wrong, {"seen_a": "회 접시", "seen_b": "없음", "ok_a": True, "ok_b": False}])
+    client, cache = FakeClient(lambda: next(replies)), MemoryFeatureStore()
+    res = run(cfg, payload(explanation_factors=["color", "scene"]), client=client, cache=cache)
+    assert res["source"] == "TEMPLATE" and res["fallback_reason"] == "unverified"
+    assert res["explanation"] == "두 사진의 색감이 닮았어요."   # 라벨 템플릿도 틀릴 수 있어 요소 문장으로
+    # 사실 확인에는 사진 두 장과 그 문장을 보낸다. 틀린 문장은 저장하지 않는다
+    assert len(client.calls) == 2 and wrong["sentence"] in client.calls[1]["contents"][2]
+    assert len(client.calls[1]["contents"]) == 3 and not cache.get("a|b")
+
+
+def test_verify_timeout_is_retryable_and_can_be_turned_off(cfg):
+    replies = iter([GOOD])
+
+    def gen_then_slow():
+        try:
+            return next(replies)
+        except StopIteration:
+            time.sleep(2)
+            return GOOD
+    cfg["explainer"]["verify"]["timeout_s"] = 1
+    assert run(cfg, client=FakeClient(gen_then_slow))["fallback_reason"] == "timeout"  # Worker가 다시 시도
+
+    cfg["explainer"]["verify"]["enabled"] = False
+    client = FakeClient({**GOOD, "ok_b": False})
+    res = run(cfg, client=client)
+    assert res["source"] == "VLM" and len(client.calls) == 1
 
 
 def test_errors_and_timeouts_fall_back_without_raising(cfg):

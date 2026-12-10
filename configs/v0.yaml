@@ -16,6 +16,10 @@
 #     비교(scripts/compare_title_styles.py)에서 사실 16/30 → 28/30, 감성 2.0 → 3.1. 실패하면 템플릿 제목(추출은 멈추지
 #     않음). 벡터는 그대로라 encoder minor. 사진마다 Google로 전송되므로 개인정보 처리방침 국외 이전 범위가 넓어진다.
 #   summarizer 0.1.0 (12/07) 한 달 요약 작업 ai.summarize_moments 추가(템플릿, 라벨 집계).
+#   explainer 0.3.0 (12/10) 지시문 v4 + 사실 확인. 운영에서 방어회와 인형 사진에 "둥근 접시에 담긴 생선회를 두 사람 모두
+#     마주했어요."가 나감. 각 사진에 찍힌 것을 먼저 적고 종류가 다르면 색·빛·모양으로 쓰게 함(같은 30쌍 블라인드 채점
+#     사실 23 → 28/30, 감성 3.30 → 3.57). 문장을 한 번 더 두 사진과 대조해(explain_verify_v1) 틀리면 요소 문장으로 대체
+#     (scripts/eval_explain_verify.py: 채점 모델이 틀렸다고 본 문장 14/49 거름, 맞는 문장 4/223 버림, 운영 사례 거름).
 #   explainer 0.2.0 (12/08) 지시문 v3 "감각 묘사 + 두 사람"(예: "저녁 어스름이 감싼 하늘을 두 사람 모두 바라봤어요.").
 #     팀 사진 30쌍 후보 8종 블라인드 비교(채점 gemini-3.8-flash)에서 감성 2.4 → 3.3, 사실 오류 없음 27/30 유지.
 #     "두 사진 모두"로 시작하지 않아도 되도록 응답 검사 변경. 문장 캐시 키에 minor 버전 포함(v2 문장 재사용 안 함).
@@ -48,7 +52,7 @@ models:
   encoder: {name: parallel-encoder, version: 1.2.0}
   reranker: {name: parallel-reranker, version: 0.3.1}
   summarizer: {name: parallel-summarizer, version: 0.1.0}
-  explainer: {name: parallel-explainer, version: 0.2.0}
+  explainer: {name: parallel-explainer, version: 0.3.0}
   titler: {name: parallel-titler, version: 0.1.0}      # ai_title 지시문 버전(응답에는 encoder 버전이 실림)
 
 runtime:
@@ -221,7 +225,13 @@ explainer:
   provider: gemini
   model: gemini-3.5-flash-lite      # 한 번 약 1.25원(입력 약 2,500토큰), 응답 약 1.5초 (2026-12 측정)
   thinking: {thinking_level: minimal}
-  prompt: configs/prompts/explain_match_v3.yaml
+  prompt: configs/prompts/explain_match_v4.yaml
+  verify:                           # 문장이 두 사진 모두에 맞는지 한 번 더 확인. 아니면 요소 문장으로 대체(unverified)
+    enabled: true
+    prompt: configs/prompts/explain_verify_v1.yaml
+    thinking: {thinking_level: low}  # minimal보다 오류를 조금 더 잡고(11 → 14/49) 맞는 문장을 덜 버림(6 → 4/223)
+    max_output_tokens: 400
+    timeout_s: 5
   image_side: 768                   # 보내기 전 긴 변. 토큰 수는 크기와 무관하게 사진당 약 1,100
   max_output_tokens: 300
   timeout_s: 5

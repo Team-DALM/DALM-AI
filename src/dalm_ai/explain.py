@@ -6,6 +6,8 @@
 
 - 꺼짐(explainer.enabled false, 스텁 기본값), 키 없음(GEMINI_API_KEY), 하루 상한 초과 → 호출하지 않음
 - 시간 초과, 오류, 응답 검사 실패 → 템플릿
+- 사실 확인(explainer.verify): 문장이 말하는 공통점이 두 사진 모두에 보이는지 한 번 더 묻고, 아니면 요소 문장
+  ("두 사진의 색감이 닮았어요.")으로 대체(fallback_reason: unverified). 템플릿도 라벨이 틀리면 틀릴 수 있어 요소 문장을 쓴다
 - VLM 문장은 두 사진 쌍(순서 무관)마다 저장해 다시 부르지 않는다(같은 쌍 재요청은 같은 결과)
 """
 
@@ -74,8 +76,8 @@ def _cache_and_counter(cfg: dict):
     return _state["cache"], _state["counter"]
 
 
-def _prompt(cfg: dict) -> dict:
-    path = Path(cfg["explainer"]["prompt"])
+def _prompt(cfg: dict, path: str | None = None) -> dict:
+    path = Path(path or cfg["explainer"]["prompt"])
     path = path if path.is_absolute() else REPO_ROOT / path
     key = f"prompt:{path}"
     if key not in _state:
@@ -170,6 +172,34 @@ def _ask(client, cfg: dict, images: list[bytes], hints: dict) -> tuple[dict, dic
                                 "out": getattr(u, "candidates_token_count", None)}
 
 
+def _verify(client, cfg: dict, images: list[bytes], sentence: str) -> bool:
+    """문장이 두 사진 모두에 맞으면 True."""
+    from google.genai import types
+    vcfg = cfg["explainer"]["verify"]
+    p = _prompt(cfg, vcfg["prompt"])
+    contents = [types.Part.from_bytes(data=b, mime_type="image/jpeg") for b in images]
+    contents.append(p["user"].format(sentence=sentence))
+    r = client.models.generate_content(model=vcfg.get("model", cfg["explainer"]["model"]), contents=contents,
+                                       config=types.GenerateContentConfig(
+        system_instruction=p["system"], temperature=0, max_output_tokens=vcfg["max_output_tokens"],
+        response_mime_type="application/json", response_schema=p["schema"],
+        thinking_config=types.ThinkingConfig(**vcfg["thinking"])))
+    out = json.loads(r.text)
+    ok = bool(out.get("ok_a")) and bool(out.get("ok_b"))
+    if not ok:
+        log.info("explain_match 사실 확인 실패: %r (a=%r, b=%r)", sentence, out.get("seen_a"), out.get("seen_b"))
+    return ok
+
+
+def _timed(timeout_s: float, fn, *args):
+    # with 블록은 끝날 때 스레드를 기다리므로 쓰지 않는다: 시간이 넘으면 기다리지 않고 바로 대체 문장으로
+    pool = ThreadPoolExecutor(max_workers=1)
+    try:
+        return pool.submit(fn, *args).result(timeout=timeout_s)
+    finally:
+        pool.shutdown(wait=False)
+
+
 def _valid(sentence: str, check: dict) -> bool:
     s = sentence.strip()
     return (s.startswith(check["starts_with"]) and s.rstrip(".!").endswith(check["ends_with"])
@@ -213,12 +243,16 @@ def explain_match(payload: dict, cfg: dict, engine=None, client=None, cache=None
     try:
         images = [_jpeg(payload[f"{s}_image"] if payload.get(f"{s}_image") is not None else payload[f"{s}_storage_key"], cfg)
                   for s in ("source", "candidate")]
-        # with 블록은 끝날 때 스레드를 기다리므로 쓰지 않는다: 시간이 넘으면 기다리지 않고 바로 템플릿으로
-        pool = ThreadPoolExecutor(max_workers=1)
-        try:
-            out, usage = pool.submit(_ask, client, cfg, images, hints).result(timeout=ecfg["timeout_s"])
-        finally:
-            pool.shutdown(wait=False)
+        out, usage = _timed(ecfg["timeout_s"], _ask, client, cfg, images, hints)
+        sentence = str(out.get("sentence", "")).strip()
+        if not _valid(sentence, _prompt(cfg)["check"]):
+            log.info("explain_match 응답 검사 실패 match_id=%s: %r", payload["match_id"], sentence)
+            return result(template, "TEMPLATE", "invalid")
+        vcfg = ecfg.get("verify") or {}
+        if vcfg.get("enabled") and not _timed(vcfg["timeout_s"], _verify, client, cfg, images, sentence):
+            factors = payload.get("explanation_factors") or []
+            generic = GENERIC_EXPLANATION.get(factors[0], DEFAULT_TEMPLATE) if factors else DEFAULT_TEMPLATE
+            return result(generic, "TEMPLATE", "unverified")
     except FutureTimeout:
         log.warning("explain_match 시간 초과 match_id=%s", payload["match_id"])
         return result(template, "TEMPLATE", "timeout")
@@ -226,10 +260,6 @@ def explain_match(payload: dict, cfg: dict, engine=None, client=None, cache=None
         log.warning("explain_match 오류 match_id=%s: %s", payload["match_id"], e)
         return result(template, "TEMPLATE", "error")
 
-    sentence = str(out.get("sentence", "")).strip()
-    if not _valid(sentence, _prompt(cfg)["check"]):
-        log.info("explain_match 응답 검사 실패 match_id=%s: %r", payload["match_id"], sentence)
-        return result(template, "TEMPLATE", "invalid")
     log.info("explain_match match_id=%s tokens=%s", payload["match_id"], usage)
     cache.put(pair, {"explanation": sentence})
     return result(sentence, "VLM")
