@@ -26,6 +26,7 @@ import os
 import signal
 import socket
 import time
+from collections.abc import Callable
 
 import httpx
 
@@ -62,6 +63,7 @@ class BackendClient:
                  transport: httpx.BaseTransport | None = None):
         headers = {"X-DALM-Internal-Key": internal_key} if internal_key else {}
         self.worker_id = worker_id
+        self._claimed = False
         self.http = httpx.Client(base_url=base_url.rstrip("/"), headers=headers, timeout=timeout_s,
                                  transport=transport)
         # 사진 다운로드용은 따로: 서명 주소는 S3 등 다른 호스트라 내부 키 헤더를 실어 보내면 안 된다.
@@ -75,7 +77,11 @@ class BackendClient:
         if r.status_code in (404, 405):
             raise Unsupported(kind)
         r.raise_for_status()
-        return r.json()["data"]["job"]
+        job = r.json()["data"]["job"]
+        if not self._claimed:
+            self._claimed = True
+            log.info("Backend claim ready worker_id=%s", self.worker_id)
+        return job
 
     def _post(self, kind: str, job_id: str, what: str, body: dict) -> dict:
         r = self.http.post(f"{PATHS[kind]}/{job_id}/{what}", json={**body, "worker_id": self.worker_id})
@@ -172,11 +178,14 @@ def process(client: BackendClient, kind: str, job: dict, cfg: dict, impl, downlo
 _unsupported: set[str] = set()
 
 
-def run_once(client: BackendClient, cfg: dict, impl, kinds=("validation", "embedding", "explanation")) -> int:
+def run_once(client: BackendClient, cfg: dict, impl, kinds=("validation", "embedding", "explanation"),
+             *, stopping: Callable[[], bool] | None = None) -> int:
     """종류마다 작업을 하나씩 가져가 처리한다. 처리한 개수를 돌려준다(0이면 대기 작업 없음).
     Backend에 없는 작업 종류는 경고 한 번 남기고 건너뛴다(나머지 작업은 계속)."""
     done = 0
     for kind in kinds:
+        if stopping is not None and stopping():
+            break
         if kind in _unsupported:
             continue
         try:
@@ -215,29 +224,35 @@ def main(argv=None):
     worker_id = os.environ.get("DALM_WORKER_ID") or f"ai-{socket.gethostname()}-{os.getpid()}"
     client = BackendClient(base_url, os.environ.get("DALM_INTERNAL_API_KEY"), worker_id[:100],
                            timeout_s=hcfg.get("api_timeout_s", 30))
+    stopping = False
+
+    def request_stop(*_):
+        nonlocal stopping
+        stopping = True
+
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(sig, request_stop)
+
     impl = _impl(cfg)
     kinds = tuple(hcfg.get("kinds", ["validation", "embedding", "explanation"]))
     poll, max_backoff = hcfg.get("poll_s", 2), hcfg.get("max_backoff_s", 60)
     log.info("시작 worker_id=%s mode=%s kinds=%s api=%s", worker_id, cfg.get("mode", "stub"), kinds, base_url)
 
-    stop = {"now": False}
-    for sig in (signal.SIGINT, signal.SIGTERM):
-        signal.signal(sig, lambda *_: stop.__setitem__("now", True))  # 처리 중인 작업은 끝내고 멈춘다
-
     backoff = poll
     try:
-        while not stop["now"]:
+        while not stopping:
             try:
-                done = run_once(client, cfg, impl, kinds)
+                done = run_once(client, cfg, impl, kinds, stopping=lambda: stopping)
                 backoff = poll
             except httpx.HTTPError as e:  # Backend 장애·네트워크: 점점 길게 기다렸다 다시
                 log.warning("Backend 연결 실패: %s (%.0fs 뒤 재시도)", e, backoff)
                 done, backoff = 0, min(backoff * 2, max_backoff)
-                time.sleep(backoff)
+                if not stopping:
+                    time.sleep(backoff)
                 continue
             if args.once:
                 break
-            if not done:
+            if not done and not stopping:
                 time.sleep(poll)
     finally:
         client.close()

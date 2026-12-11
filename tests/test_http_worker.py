@@ -118,6 +118,28 @@ def test_validation_and_embedding_results_follow_backend_contract(backend):
     assert backend.downloads and all("x-dalm-internal-key" not in h for h in backend.downloads)
 
 
+def test_stop_during_claim_finishes_job_without_claiming_another(backend):
+    job = backend.add("validation")
+    embedding = backend.add("embedding")
+    stopping = False
+
+    def handler(request):
+        nonlocal stopping
+        response = backend.handler(request)
+        if request.url.path.endswith("/claim"):
+            stopping = True
+        return response
+
+    with_client = W.BackendClient("http://api.test", KEY, "ai-test", transport=httpx.MockTransport(handler))
+    try:
+        assert W.run_once(with_client, STUB, stub, stopping=lambda: stopping) == 1
+    finally:
+        with_client.close()
+
+    assert backend.last(f"/photo-validations/{job['job_id']}/result")["worker_id"] == "ai-test"
+    assert backend.jobs["embedding"] == [embedding]
+
+
 def test_no_jobs(backend):
     assert W.run_once(client(backend), STUB, stub) == 0
 
