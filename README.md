@@ -109,4 +109,16 @@ dalm-ai/
 
 GitHub Actions는 PR과 `main`에서 잠금 파일 기준 의존성을 설치하고 워커 테스트를 실행합니다. OCI의 `dalm-sydney-worker-deploy.timer`가 같은 커밋의 `main` push CI 성공을 확인한 뒤 운영 워커를 교체합니다.
 
-운영 호스트의 기존 `~/dalm-sydney/worker/.env`, Compose 네트워크 설정, 모델 캐시를 사용합니다. 새 워커가 모델을 로드하고 백엔드 작업 조회에 성공하지 못하면 직전 이미지와 커밋으로 복구합니다. 배포 기록은 `journalctl -u dalm-sydney-worker-deploy.service`에서 확인합니다. 실패한 커밋을 수정하면 다음 CI 통과 커밋으로 다시 배포합니다.
+운영 호스트의 기존 `~/dalm-sydney/worker/.env`, Compose 네트워크 설정, 모델 캐시를 사용합니다. 기존 워커가 작업을 받는 동안 블루·그린 슬롯 중 비활성 슬롯에서 새 워커를 실행합니다. 모델 로드와 백엔드 작업 조회(HTTP 200)를 확인하면 새 슬롯을 활성화하고, 이전 워커에 SIGTERM을 보내 맡은 작업을 마칠 시간을 최대 10분 줍니다. 새 슬롯이 준비되기 전에 실패하면 기존 워커가 계속 작업을 받습니다. 준비에 실패한 커밋은 다음 CI 통과 커밋이 올라올 때까지 건너뜁니다.
+
+배포 스크립트는 동시 실행 전에 기존 워커 메모리 사용량과 호스트 여유 메모리를 확인합니다. 모델과 작업량이 바뀌면 실제 동시 구동의 최대 메모리 사용량도 확인해야 합니다. 단일 OCI 호스트 장애 시에는 두 슬롯 모두 영향을 받습니다.
+
+운영에 적용할 때는 CI를 통과한 변경을 반영한 후 호스트에서 새 배포 스크립트를 설치합니다. 기존 타이머는 같은 실행 경로를 사용합니다.
+
+```bash
+sudo install -m 0755 deploy/oci/deploy.sh /usr/local/sbin/dalm-sydney-worker-deploy
+sudo journalctl -u dalm-sydney-worker-deploy.service -n 50 --no-pager
+sudo docker ps --format '{{.Names}} {{.Image}} {{.Status}}'
+```
+
+활성 슬롯과 직전 슬롯은 `~/dalm-sydney/deploy-state/active`에서 확인합니다. 첫 전환 전에는 기존 `dalm-sydney-ai-worker-1`이 활성 워커입니다. 운영 환경 설정을 적용하거나 워커를 다시 배포할 때는 배포 스크립트를 통해 관리합니다.

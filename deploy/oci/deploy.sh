@@ -5,9 +5,10 @@ root="$HOME/dalm-sydney"
 repo="$root/worker"
 state="$root/deploy-state"
 service=ai-worker
-container=dalm-sydney-ai-worker-1
+legacy=dalm-sydney-ai-worker-1
+blue=dalm-sydney-ai-worker-blue
+green=dalm-sydney-ai-worker-green
 image=dalm-sydney-ai-worker
-compose=(sudo -n docker compose -p dalm-sydney -f docker-compose.yml -f "$root/worker-network.yaml")
 docker=(sudo -n docker)
 
 mkdir -p "$state"
@@ -20,15 +21,42 @@ if [[ -n "$(git status --porcelain)" ]]; then
   exit 1
 fi
 
-git fetch --quiet origin main
-target="$(git rev-parse refs/remotes/origin/main)"
-old="$(git rev-parse HEAD)"
-running_commit="$("${docker[@]}" inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$container")"
-if [[ "$running_commit" != "$old" ]]; then
-  echo 'The running worker revision and its checkout differ.' >&2
+active="$legacy"
+previous=
+if [[ -f "$state/active" ]]; then
+  read -r active previous < "$state/active"
+  case "$active:$previous" in
+    "$blue:$legacy"|"$blue:$green"|"$green:$blue") ;;
+    *) echo 'Invalid active worker state.' >&2; exit 1 ;;
+  esac
+fi
+
+worker_status() {
+  "${docker[@]}" inspect -f '{{.State.Running}} {{.RestartCount}}' "$1"
+}
+
+drain() {
+  # Release in-flight jobs before exiting. Keep the stopped container for recovery.
+  "${docker[@]}" stop -t 600 "$1" >/dev/null
+  local code
+  code="$("${docker[@]}" inspect -f '{{.State.ExitCode}}' "$1")"
+  if [[ "$code" != 0 ]]; then
+    echo "Previous worker $1 exited with code $code. Check its logs and pending job leases." >&2
+  fi
+}
+
+if [[ "$(worker_status "$active")" != 'true '* ]]; then
+  echo "Active worker $active is unavailable. Inspect it before deploying." >&2
   exit 1
 fi
-if [[ "$target" == "$running_commit" ]]; then
+if [[ -n "$previous" ]] && [[ "$(worker_status "$previous" 2>/dev/null)" == 'true '* ]]; then
+  drain "$previous"
+fi
+
+git fetch --quiet origin main
+target="$(git rev-parse refs/remotes/origin/main)"
+old="$("${docker[@]}" inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$active")"
+if [[ "$target" == "$old" ]]; then
   exit 0
 fi
 git merge-base --is-ancestor "$old" "$target"
@@ -58,34 +86,36 @@ fi
 
 systemctl is-active --quiet dalm-sydney-tunnel.service
 curl -fsS --max-time 10 http://127.0.0.1:18002/ready >/dev/null
-"${compose[@]}" config --quiet
-
+slot="$blue"
+if [[ "$active" == "$blue" ]]; then
+  slot="$green"
+fi
 archive="$(mktemp -d "$state/build.XXXXXX")"
-old_image="$("${docker[@]}" inspect -f '{{.Image}}' "$container")"
-branch="$(git symbolic-ref --quiet --short HEAD || true)"
-candidate="$image:candidate"
-rollback="$image:rollback"
+slot_dir="$state/$slot"
+old_image="$("${docker[@]}" inspect -f '{{.Image}}' "$active")"
+candidate="$image:$slot"
 deps=(Dockerfile pyproject.toml uv.lock packages weights)
 deps_hash="$(git ls-tree "$target" -- "${deps[@]}" | sha256sum | cut -c1-32)"
 base="$image:base-$deps_hash"
-switched=0
+starting=0
+reject=0
 
 cleanup() {
   local result=$?
-  if (( result != 0 && switched )); then
-    echo "Restoring worker revision $old after $target failed." >&2
-    printf '%s\n' "$target" > "$state/failed-revision"
-    if git checkout --quiet "${branch:-$old}" &&
-      "${docker[@]}" image tag "$rollback" "$image" &&
-      "${compose[@]}" up -d --no-deps --no-build --pull never --force-recreate "$service"; then
-      echo "Rollback container started for $old."
-    else
-      echo "Automatic rollback failed for $old. Inspect $container." >&2
+  if (( result != 0 && starting )) && ! grep -q "^$slot " "$state/active" 2>/dev/null; then
+    if (( reject )); then
+      printf '%s\n' "$target" > "$state/failed-revision"
+    fi
+    if [[ "$(worker_status "$slot" 2>/dev/null)" == 'true '* ]]; then
+      # The candidate may already have claimed a job.
+      drain "$slot" || echo "Could not stop candidate $slot." >&2
     fi
   fi
   rm -rf -- "$archive"
 }
 trap cleanup EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT
 
 git archive "$target" | tar -x -C "$archive"
 if ! "${docker[@]}" image inspect "$base" >/dev/null 2>&1; then
@@ -107,28 +137,68 @@ COPY configs /app/configs
 DOCKERFILE
 "${docker[@]}" run --rm --network none --entrypoint python "$candidate" \
   -c 'from dalm_ai import http_worker; assert http_worker.__file__.startswith("/app/src/")'
-"${docker[@]}" image tag "$old_image" "$rollback"
+# Keep the candidate's Compose and config files separate from the live checkout.
+# The override mounts the candidate configs and retains the shared model cache.
+if "${docker[@]}" container inspect "$slot" >/dev/null 2>&1; then
+  if [[ "$(worker_status "$slot")" == 'true '* ]]; then
+    drain "$slot"
+  fi
+  "${docker[@]}" rm "$slot" >/dev/null
+fi
+mkdir -p "$slot_dir"
+rm -rf -- "$slot_dir/configs"
+cp -a "$archive/configs" "$slot_dir/configs"
 
-switched=1
-"${compose[@]}" stop -t 60 "$service"
-git checkout --quiet --detach "$target"
-"${docker[@]}" image tag "$candidate" "$image"
-"${compose[@]}" up -d --no-deps --no-build --pull never --force-recreate "$service"
+cat > "$archive/slot.yaml" <<YAML
+services:
+  ai-worker:
+    image: $candidate
+    restart: "no"
+    volumes:
+      - "$slot_dir/configs:/app/configs:ro"
+YAML
+compose=(sudo -n docker compose -p dalm-sydney --project-directory "$repo"
+  -f "$archive/docker-compose.yml" -f "$root/worker-network.yaml" -f "$archive/slot.yaml")
+"${compose[@]}" config --quiet
+# Both models must fit while the candidate is warming up.
+used_bytes="$("${docker[@]}" stats --no-stream --format '{{json .MemUsage}}' "$active" | python3 -c '
+import json, sys
+used = json.load(sys.stdin).split(" / ")[0]
+for unit, scale in (("GiB", 1024**3), ("MiB", 1024**2), ("KiB", 1024), ("B", 1)):
+    if used.endswith(unit):
+        print(int(float(used[:-len(unit)]) * scale))
+        break
+')"
+available_kib="$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)"
+if (( available_kib * 1024 < used_bytes + 1024**3 )); then
+  echo 'Insufficient memory to warm a second worker with 1 GiB of host headroom.' >&2
+  exit 1
+fi
+
+starting=1
+"${compose[@]}" run -d --no-deps --pull never --name "$slot" \
+  -e "DALM_WORKER_ID=$slot-$target" "$service" >/dev/null
 
 for attempt in {1..84}; do
-  if [[ "$("${docker[@]}" inspect -f '{{.State.Running}} {{.RestartCount}}' "$container")" != 'true 0' ]]; then
-    echo 'The candidate worker exited or restarted.' >&2
+  if [[ "$(worker_status "$slot")" != 'true 0' ]]; then
+    echo "Candidate $slot exited or restarted." >&2
+    reject=1
     exit 1
   fi
-  logs="$("${docker[@]}" logs --tail 200 "$container" 2>&1)"
-  if grep -Fq '시작 worker_id=' <<< "$logs" &&
-    grep -Fq '/claim "HTTP/1.1 200 OK"' <<< "$logs"; then
-    test "$("${docker[@]}" inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$container")" = "$target"
-    switched=0
-    echo "Deployed verified DALM-AI revision $target."
+  logs="$("${docker[@]}" logs --tail 200 "$slot" 2>&1)"
+  if grep -Fq "Backend claim ready worker_id=$slot-$target" <<< "$logs"; then
+    test "$("${docker[@]}" inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$slot")" = "$target"
+    "${docker[@]}" update --restart unless-stopped "$slot" >/dev/null
+    test "$(worker_status "$slot")" = 'true 0'
+    # Commit the promotion before draining so an interrupted deploy can resume.
+    printf '%s %s\n' "$slot" "$active" > "$archive/active"
+    mv -f "$archive/active" "$state/active"
+    drain "$active"
+    echo "Deployed verified DALM-AI revision $target in $slot."
     exit 0
   fi
   sleep 5
 done
 echo 'The candidate did not complete model loading and its first successful backend poll.' >&2
+reject=1
 exit 1
