@@ -16,8 +16,23 @@ DALM-Backend의 내부 API 계약(`app/ai_validation_worker.py`, `app/ai_embeddi
 | `VLM_UNAVAILABLE` | true | 매칭 설명: Gemini 시간 초과·오류. 매칭 때 저장한 템플릿 문장은 그대로 |
 
 - 결과를 보냈는데 409(작업 권한 만료·이미 완료)면 넘어갑니다. 결과는 결정적이라 중복 처리돼도 같습니다.
-- 임베딩 결과에는 `ai_title`, 벡터 5종, `labels`와 함께 `attributes`(`warm_light`)가 들어갑니다. 지금 Backend 스키마에는 없어서 무시되고, `PhotoEmbeddingResultRequest`에 `attributes: dict[str, float]`를 추가하면 바로 받을 수 있습니다.
+- 임베딩 결과에는 `ai_title`, `ai_title_translations`, 벡터 5종, `labels`와 함께 `attributes`(`warm_light`)가 들어갑니다. 지금 Backend 스키마에는 없어서 무시되고, `PhotoEmbeddingResultRequest`에 `attributes: dict[str, float]`를 추가하면 바로 받을 수 있습니다.
 - 벡터 차원: scene 1792, object_action 61, composition 108, color 72, mood 10. 모두 L2 정규화.
+
+### 영어·일본어 문구 (`ai_title_translations`, `explanation_translations`)
+
+`ai_title`·`explanation`은 항상 한국어 원문이고, 영어·일본어는 `*_translations`에 따로 실립니다. Backend가 요청 언어(Accept-Language)에 맞게 고릅니다.
+
+```json
+{"ai_title": "노을이 번지는 골목", "ai_title_translations": {"en": "Alley in the Afterglow", "ja": "夕焼けがにじむ路地"}}
+{"explanation": "저녁 어스름이 감싼 하늘을 두 사람 모두 바라봤어요.",
+ "explanation_translations": {"en": "You both looked up at a sky wrapped in dusk.", "ja": "夕暮れに包まれた空を、二人とも見上げていました。"},
+ "source": "VLM"}
+```
+- 키는 `en`, `ja`만 씁니다. 한국어와 같은 VLM 호출에서 함께 받으므로 제목·문장과 짝이 맞습니다.
+- 언어별 형식 검사를 통과한 언어만 넣습니다. 하나도 없으면 `null`이고, 그 언어 화면에는 한국어가 나갑니다.
+- 한국어가 템플릿으로 대체되면(`ai_title` 라벨 템플릿, `source: TEMPLATE`) 번역은 항상 `null`입니다.
+- 스텁 워커는 `ai_title_translations: null`을 보냅니다.
 
 ### 매칭 설명 작업 (`/internal/v1/match-explanations`)
 
@@ -31,8 +46,10 @@ claim 응답의 `job`:
 ```
 result 요청:
 ```json
-{"worker_id": "...", "explanation": "검은 바위에 부서지는 푸른 바다를 둘 다 바라봤어요.", "source": "VLM",
- "fallback_reason": null, "llm_model": "gemini-3.5-flash-lite", "model_name": "parallel-explainer", "model_version": "0.2.0"}
+{"worker_id": "...", "explanation": "검은 바위에 부서지는 푸른 바다를 둘 다 바라봤어요.",
+ "explanation_translations": {"en": "You both watched blue waves breaking on black rocks.", "ja": "黒い岩に砕ける青い波を、二人とも眺めていました。"},
+ "source": "VLM", "fallback_reason": null, "llm_model": "gemini-3.5-flash-lite", "model_name": "parallel-explainer",
+ "model_version": "0.4.0"}
 ```
 - `source`가 `VLM`일 때만 `matches.explanation`을 바꿉니다. `TEMPLATE`(꺼짐·키 없음·하루 상한·형식 검사 실패)이면 작업만 끝내고 기존 문장을 둡니다.
 - Gemini 시간 초과·오류는 result 대신 failure(`VLM_UNAVAILABLE`, 재시도)로 보냅니다.
@@ -121,10 +138,10 @@ result = ai.send_task("ai.validate_photo", args=[{
 | 작업 | 입력 dict | 응답 |
 | --- | --- | --- |
 | `ai.validate_photo` | `job_id`, `photo_id`, `storage_key`, `checks` | `PASSED` + `scores`, 또는 `REJECTED` + `rejection_code` 1개 |
-| `ai.extract_features` | `photo_id`, `storage_key` | `ai_title`, `vectors` 5종(L2 정규화), `labels`, `attributes`(`warm_light` 0~1) |
+| `ai.extract_features` | `photo_id`, `storage_key` | `ai_title`, `ai_title_translations`(`en`·`ja` 또는 `null`), `vectors` 5종(L2 정규화), `labels`, `attributes`(`warm_light` 0~1) |
 | `ai.rerank_candidates` | `source_photo_id`, `candidate_photo_ids` | `final_score` 내림차순 `candidates`. `scene` 하한 미만은 빠짐. `match_threshold`(매칭 확정 기준, 지금 0.75) |
 | `ai.summarize_moments` | `moments`(사진별 `labels`, `attributes` 목록), 선택 `summary_id` | 한 달 요약: `headline`, `title`, `tags`, `top_scenes`·`top_moods`·`top_times`, `warm_light` |
-| `ai.explain_match` | `match_id`, `source_photo_id`, `candidate_photo_id`, 두 `storage_key`, 선택 `explanation`·`explanation_factors` | 닮은 이유 한 문장 `explanation`, `source`(`VLM` 또는 `TEMPLATE`), `fallback_reason` |
+| `ai.explain_match` | `match_id`, `source_photo_id`, `candidate_photo_id`, 두 `storage_key`, 선택 `explanation`·`explanation_factors` | 닮은 이유 한 문장 `explanation`, `explanation_translations`(`en`·`ja`, `TEMPLATE`이면 `null`), `source`(`VLM` 또는 `TEMPLATE`), `fallback_reason` |
 
 ## 라벨 한국어 표시
 
@@ -215,7 +232,7 @@ extract:
  "llm_model": "gemini-3.5-flash-lite", "model_name": "parallel-explainer", "model_version": "0.2.0"}
 ```
 
-- **실패해도 작업은 성공으로 끝납니다.** VLM 문장을 못 받으면 `source: "TEMPLATE"`와 넘겨준 템플릿 문장이 옵니다. `fallback_reason`: `disabled`(꺼짐, 스텁 기본값) · `no_api_key` · `daily_limit`(하루 상한) · `timeout`(5초) · `error` · `invalid`(형식 검사 실패).
+- **실패해도 작업은 성공으로 끝납니다.** VLM 문장을 못 받으면 `source: "TEMPLATE"`와 넘겨준 템플릿 문장이 옵니다. `fallback_reason`: `disabled`(꺼짐, 스텁 기본값) · `no_api_key` · `daily_limit`(하루 상한) · `timeout`(5초) · `error` · `invalid`(형식 검사 실패, 깨지거나 잘린 JSON 응답). 영어·일본어만 검사에 걸리면 그 언어만 `explanation_translations`에서 빠지고 `source`는 `VLM`입니다.
 - `source`가 `TEMPLATE`이면 나중에 다시 불러도 됩니다. `VLM` 문장은 같은 두 사진에 대해 30일 동안 같은 값이 나옵니다.
 - 응답은 보통 1.5~2.5초, 한 번 약 1.25원입니다. 매칭 트랜잭션 안에서 기다리지 말고 비동기로 부른 뒤 결과가 오면 저장해 주세요.
 - 두 사진이 Google Gemini로 전송됩니다. 개인정보 처리방침에 외부 처리 위탁(Google, 매칭 설명 생성)을 적어야 합니다.

@@ -44,3 +44,10 @@ def representative_rejection(codes) -> str | None:
         if code in codes:
             return code
     return None
+
+
+# 다국어 문구. 한국어 원문은 ai_title·explanation에 두고, 영어·일본어는 *_translations에 {"en": …, "ja": …}로 보낸다.
+# 검사를 통과한 언어만 넣고, 하나도 없으면 null(Backend는 그 언어 화면에 한국어를 보여 준다).
+TRANSLATION_LANGS = ("en", "ja")
+# Backend가 번역을 저장하는 길이 상한(넘으면 오류 없이 버림). 워커의 언어별 검사는 이보다 짧게 잡는다.
+TRANSLATION_MAX_CHARS = {"ai_title": 100, "explanation": 200}

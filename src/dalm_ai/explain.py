@@ -9,6 +9,9 @@
 - 사실 확인(explainer.verify): 문장이 말하는 공통점이 두 사진 모두에 보이는지 한 번 더 묻고, 아니면 요소 문장
   ("두 사진의 색감이 닮았어요.")으로 대체(fallback_reason: unverified). 템플릿도 라벨이 틀리면 틀릴 수 있어 요소 문장을 쓴다
 - VLM 문장은 두 사진 쌍(순서 무관)마다 저장해 다시 부르지 않는다(같은 쌍 재요청은 같은 결과)
+- 영어·일본어 문장(explanation_translations)은 한국어와 같은 호출에서 함께 받는다(지시문 v5부터). 사실 확인은 한국어
+  문장으로 하고, 영어·일본어는 언어별 검사를 통과한 것만 남긴다(재시도 없음). source가 TEMPLATE이면 번역은 항상 None.
+  번역은 한국어 문장과 함께 저장해 캐시에서 꺼내도 따라온다
 """
 
 import datetime as dt
@@ -16,6 +19,7 @@ import io
 import json
 import logging
 import os
+import time
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
 from pathlib import Path
@@ -23,6 +27,7 @@ from pathlib import Path
 import yaml
 from PIL import Image
 
+from dalm_ai import i18n
 from dalm_ai.config import REPO_ROOT
 from dalm_ai.model.image_io import load_image
 from dalm_ai.model.store import MemoryFeatureStore, RedisFeatureStore, store_backend
@@ -61,14 +66,21 @@ class RedisCounter:
 _state: dict = {}
 
 
+def cache_namespace(cfg: dict) -> str:
+    """문장 캐시 키 공간: explainer 이름·major.minor 버전·지시문 파일 이름. 지시문이 바뀌면(번역이 없는 v4 문장 등)
+    옛 캐시를 읽지 않는다."""
+    m = cfg["models"]["explainer"]
+    return (f"dalm:explain:{m['name']}:v{'.'.join(m['version'].split('.')[:2])}"
+            f":{Path(cfg['explainer']['prompt']).stem}")
+
+
 def _cache_and_counter(cfg: dict):
-    """특징 저장소와 같은 Redis(또는 메모리)를 쓴다. 키 공간은 explainer 이름·major.minor 버전으로 나눈다(지시문이 바뀌면 문장도 새로)."""
+    """특징 저장소와 같은 Redis(또는 메모리)를 쓴다. 키 공간은 cache_namespace."""
     if "cache" not in _state:
-        m = cfg["models"]["explainer"]
         if store_backend(cfg) == "redis":
             import redis
             client = redis.Redis.from_url(os.environ.get("DALM_FEATURE_STORE_URL", "redis://localhost:6379/2"))
-            ns = f"dalm:explain:{m['name']}:v{'.'.join(m['version'].split('.')[:2])}"
+            ns = cache_namespace(cfg)
             _state["cache"] = RedisFeatureStore("unused", ns, cfg["explainer"]["cache_ttl_s"], client=client)
             _state["counter"] = RedisCounter(client)
         else:
@@ -159,6 +171,7 @@ def _client(cfg: dict):
 
 
 def _ask(client, cfg: dict, images: list[bytes], hints: dict) -> tuple[dict, dict]:
+    """(응답 JSON, 토큰 수). JSON이 아니거나 최대 출력 토큰에서 잘리면 i18n.BadReply."""
     from google.genai import types
     ecfg, p = cfg["explainer"], _prompt(cfg)
     contents = [types.Part.from_bytes(data=b, mime_type="image/jpeg") for b in images]
@@ -167,9 +180,7 @@ def _ask(client, cfg: dict, images: list[bytes], hints: dict) -> tuple[dict, dic
         system_instruction=p["system"], temperature=0, max_output_tokens=ecfg["max_output_tokens"],
         response_mime_type="application/json", response_schema=p["schema"],
         thinking_config=types.ThinkingConfig(**ecfg["thinking"])))
-    u = r.usage_metadata
-    return json.loads(r.text), {"in": getattr(u, "prompt_token_count", None),
-                                "out": getattr(u, "candidates_token_count", None)}
+    return i18n.parse_reply(r)
 
 
 def _verify(client, cfg: dict, images: list[bytes], sentence: str) -> bool:
@@ -206,6 +217,9 @@ def _valid(sentence: str, check: dict) -> bool:
             and len(s) <= check["max_chars"] and not any(w in s for w in check["banned"]))
 
 
+TRANSLATION_CHECKS = {"en": i18n.valid_sentence_en, "ja": i18n.valid_sentence_ja}
+
+
 # ---------------------------------------------------------------- 작업
 
 def explain_match(payload: dict, cfg: dict, engine=None, client=None, cache=None, counter=None) -> dict:
@@ -220,16 +234,18 @@ def explain_match(payload: dict, cfg: dict, engine=None, client=None, cache=None
         c0, n0 = _cache_and_counter(cfg)
         cache, counter = cache or c0, counter or n0
 
-    def result(text, source, reason=None):
+    def result(text, source, reason=None, translations=None):
+        # 번역은 VLM 문장에만 붙는다(템플릿은 한국어뿐, Backend도 TEMPLATE의 번역은 무시)
         return {"match_id": payload["match_id"], "source_photo_id": payload["source_photo_id"],
-                "candidate_photo_id": payload["candidate_photo_id"], "explanation": text, "source": source,
+                "candidate_photo_id": payload["candidate_photo_id"], "explanation": text,
+                "explanation_translations": translations if source == "VLM" else None, "source": source,
                 "fallback_reason": reason, "llm_model": ecfg["model"] if source == "VLM" else None,
                 "model_name": m["name"], "model_version": m["version"]}
 
     pair = "|".join(sorted([payload["source_photo_id"], payload["candidate_photo_id"]]))
     hit = cache.get(pair)
     if hit:
-        return result(hit["explanation"], "VLM")
+        return result(hit["explanation"], "VLM", translations=hit.get("translations"))
 
     template, hints = _template_and_hints(payload, engine, cfg)
     if not ecfg["enabled"]:
@@ -243,8 +259,10 @@ def explain_match(payload: dict, cfg: dict, engine=None, client=None, cache=None
     try:
         images = [_jpeg(payload[f"{s}_image"] if payload.get(f"{s}_image") is not None else payload[f"{s}_storage_key"], cfg)
                   for s in ("source", "candidate")]
+        started = time.perf_counter()
         out, usage = _timed(ecfg["timeout_s"], _ask, client, cfg, images, hints)
-        sentence = str(out.get("sentence", "")).strip()
+        ms = (time.perf_counter() - started) * 1000
+        sentence = str(out.get("ko", out.get("sentence")) or "").strip()  # v4 이전 지시문은 sentence 키(되돌릴 때)
         if not _valid(sentence, _prompt(cfg)["check"]):
             log.info("explain_match 응답 검사 실패 match_id=%s: %r", payload["match_id"], sentence)
             return result(template, "TEMPLATE", "invalid")
@@ -256,10 +274,14 @@ def explain_match(payload: dict, cfg: dict, engine=None, client=None, cache=None
     except FutureTimeout:
         log.warning("explain_match 시간 초과 match_id=%s", payload["match_id"])
         return result(template, "TEMPLATE", "timeout")
+    except i18n.BadReply as e:  # 깨진 JSON·잘린 응답: 다시 불러도 같을 가능성이 커 재시도(error) 대신 검사 실패로
+        log.warning("explain_match 응답 형식 오류 match_id=%s: %s", payload["match_id"], e)
+        return result(template, "TEMPLATE", "invalid")
     except Exception as e:  # 네트워크·API·이미지 오류 모두 템플릿으로(매칭을 멈추지 않는다)
         log.warning("explain_match 오류 match_id=%s: %s", payload["match_id"], e)
         return result(template, "TEMPLATE", "error")
 
-    log.info("explain_match match_id=%s tokens=%s", payload["match_id"], usage)
-    cache.put(pair, {"explanation": sentence})
-    return result(sentence, "VLM")
+    log.info("explain_match match_id=%s tokens=%s ms=%d", payload["match_id"], usage, ms)
+    translations = i18n.pick(out, _prompt(cfg), TRANSLATION_CHECKS, "explain_match", f"match_id={payload['match_id']}")
+    cache.put(pair, {"explanation": sentence, "translations": translations})
+    return result(sentence, "VLM", translations=translations)

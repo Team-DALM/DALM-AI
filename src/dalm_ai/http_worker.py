@@ -7,8 +7,11 @@ Backend는 Celery를 쓰지 않고 이 방식으로 AI 워커를 기다린다(DA
     POST /internal/v1/photo-validations/{id}/result   {status, scores, rejection_code, model_name, model_version,
                                                        processing_time_ms, worker_id}
     POST /internal/v1/photo-embeddings/claim    → {job_id, photo_id, image_url, attempt}
-    POST /internal/v1/photo-embeddings/{id}/result    {worker_id, ai_title, scene, object_action, composition, color,
-                                                       mood, labels, attributes, model_name, model_version}
+    POST /internal/v1/photo-embeddings/{id}/result    {worker_id, ai_title, ai_title_translations, scene, object_action,
+                                                       composition, color, mood, labels, attributes, model_name,
+                                                       model_version}
+    POST /internal/v1/match-explanations/{id}/result  {worker_id, explanation, explanation_translations, source,
+                                                       fallback_reason, llm_model, model_name, model_version}
     POST /internal/v1/<kind>/{id}/failure       {worker_id, error_code, error_message, retryable}
     헤더 X-DALM-Internal-Key
 
@@ -116,7 +119,9 @@ def validation_body(job: dict, images: dict, cfg: dict, impl) -> dict:
 
 def embedding_body(job: dict, images: dict, cfg: dict, impl) -> dict:
     res = impl.extract_features({"photo_id": job["photo_id"], "image": images["image"]}, cfg)
-    return {"ai_title": res.get("ai_title"), **res["vectors"], "labels": res.get("labels", {}),
+    # ai_title_translations: {"en", "ja"} 중 검사를 통과한 것만, 없으면 null(Backend는 한국어 제목을 쓴다)
+    return {"ai_title": res.get("ai_title"), "ai_title_translations": res.get("ai_title_translations"),
+            **res["vectors"], "labels": res.get("labels", {}),
             "attributes": res.get("attributes", {}),  # Backend 컬럼이 생기기 전까지는 무시된다
             "model_name": res["model_name"], "model_version": res["model_version"]}
 
@@ -135,7 +140,9 @@ def explanation_body(job: dict, images: dict, cfg: dict, impl) -> dict:
     }, cfg, engine=eng)
     if res["fallback_reason"] in RETRY_FALLBACKS:
         raise RetryLater("VLM_UNAVAILABLE", f"VLM {res['fallback_reason']}")
-    return {k: res[k] for k in ("explanation", "source", "fallback_reason", "llm_model", "model_name", "model_version")}
+    # explanation_translations는 source가 VLM일 때만 실린다(TEMPLATE이면 null, Backend도 무시)
+    return {k: res.get(k) for k in ("explanation", "explanation_translations", "source", "fallback_reason", "llm_model",
+                                    "model_name", "model_version")}
 
 
 BUILDERS = {"validation": validation_body, "embedding": embedding_body, "explanation": explanation_body}
