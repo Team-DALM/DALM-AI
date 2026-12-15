@@ -224,3 +224,22 @@ def rerank_candidates(payload: dict, cfg: dict) -> dict:
         "match_threshold": rcfg["match_threshold"],
         **_model(cfg, "reranker"),
     }
+
+
+# ---------------------------------------------------------------- 엽서 번역
+
+def translate_postcard(payload: dict, cfg: dict) -> dict:
+    """가짜 번역: 글자로 원문 언어를 짐작하고(한글 → ko, 가나·한자 → ja, 그 밖 → en) 나머지 언어에 표시를 붙인 원문.
+    외부 호출 없음. 실제 번역 규칙은 dalm_ai.translate."""
+    from dalm_ai.i18n import HANGUL, KANA_KANJI
+
+    _require(payload, "postcard_id", "content")
+    content = str(payload["content"]).strip()
+    source = "ko" if HANGUL.search(content) else "ja" if KANA_KANJI.search(content) else "en"
+    return {
+        "postcard_id": str(payload["postcard_id"]),
+        "source_language": source,
+        "translations": {lang: f"[{lang}] {content}" for lang in ("ko", "en", "ja") if lang != source},
+        "llm_model": None,
+        **_model(cfg, "translator"),
+    }

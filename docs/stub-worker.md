@@ -14,6 +14,11 @@ DALM-Backend의 내부 API 계약(`app/ai_validation_worker.py`, `app/ai_embeddi
 | `INVALID_IMAGE` | false | 사진이 아님, 빈 파일, 30MiB 초과 |
 | `AI_PROCESSING_ERROR` | true | 모델 오류. 거절 코드로 바꾸지 않음 |
 | `VLM_UNAVAILABLE` | true | 매칭 설명: Gemini 시간 초과·오류. 매칭 때 저장한 템플릿 문장은 그대로 |
+| `TRANSLATION_TIMEOUT` | true | 엽서 번역: Gemini 시간 초과(6초) |
+| `LLM_UNAVAILABLE` | true | 엽서 번역: Gemini API·네트워크 오류(429·5xx 등) |
+| `INVALID_RESPONSE` | false | 엽서 번역: 깨진 JSON, 최대 출력 토큰에서 잘린 응답 |
+| `SOURCE_LANGUAGE_UNKNOWN` | false | 엽서 번역: 원문 언어를 ko·en·ja 중 하나로 정할 수 없음(이모지뿐인 엽서 등) |
+| `DAILY_LIMIT_EXCEEDED` | false | 엽서 번역: 하루 호출 상한(3,000) 초과 |
 
 - 결과를 보냈는데 409(작업 권한 만료·이미 완료)면 넘어갑니다. 결과는 결정적이라 중복 처리돼도 같습니다.
 - 임베딩 결과에는 `ai_title`, `ai_title_translations`, 벡터 5종, `labels`와 함께 `attributes`(`warm_light`)가 들어갑니다. 지금 Backend 스키마에는 없어서 무시되고, `PhotoEmbeddingResultRequest`에 `attributes: dict[str, float]`를 추가하면 바로 받을 수 있습니다.
@@ -55,6 +60,23 @@ result 요청:
 - Gemini 시간 초과·오류는 result 대신 failure(`VLM_UNAVAILABLE`, 재시도)로 보냅니다.
 - 사진이 삭제된 매칭은 Backend가 claim 단계에서 작업을 끝내 외부로 보내지 않습니다.
 - `labels`는 워커 특징 저장소에 없을 때(재시작 후) 공통 라벨 힌트로 씁니다.
+
+### 엽서 번역 작업 (`/internal/v1/postcard-translations`)
+
+받는 사람의 언어가 원문과 다를 때 Backend가 작업을 만들고, 워커가 원문 언어를 판정해 나머지 언어로 옮깁니다. 사진이 없는 텍스트 작업이라 내려받기는 없습니다.
+
+claim 응답의 `job`: `{"job_id", "postcard_id", "content", "sender_locale", "attempt"}` (`sender_locale`은 옛 엽서면 `null`)
+
+result 요청:
+```json
+{"worker_id": "...", "source_language": "ko",
+ "translations": {"en": "Did you see this sunset too? I just stood there for ages lol", "ja": "君もこの夕焼け見た？ほんとにしばらく立ち止まっちゃった笑"},
+ "llm_model": "gemini-3.5-flash-lite", "model_name": "parallel-translator", "model_version": "0.2.0"}
+```
+- `translations`에는 원문 언어 키가 없습니다. 언어별 검사(ko 한글 있음, en 한글·가나·한자 없음, ja 한글 없고 가나·한자 있음, 800자 이하)를 통과하지 못했거나 원문과 똑같은 언어는 빠지고, 하나도 없으면 `null`입니다.
+- 줄바꿈·이모지는 그대로 옮깁니다. 말투(반말·존댓말)를 살리고, 금지어 검사는 하지 않습니다.
+- 엽서 내용은 워커 로그와 실패 메시지(`error_message`)에 넣지 않습니다.
+- 모델 모드에서 번역이 꺼져 있거나(`translator.enabled: false`) `GEMINI_API_KEY`가 없으면 번역 작업을 가져가지 않습니다(작업은 대기로 남음). 스텁은 가짜 번역(`[en] 원문`)을 보냅니다.
 
 | 환경변수 | 내용 |
 | --- | --- |

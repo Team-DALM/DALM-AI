@@ -33,7 +33,7 @@ class FakeBackend:
     """대기 작업 목록과 받은 요청을 기록한다. image 응답은 photos[url]로 정한다."""
 
     def __init__(self, explanations=True):
-        self.jobs = {"validation": [], "embedding": [], "explanation": []}
+        self.jobs = {"validation": [], "embedding": [], "explanation": [], "translation": []}
         self.explanations = explanations  # False면 Backend에 match-explanations API가 아직 없는 상태
         self.posts: list[tuple[str, dict, dict]] = []   # (path, body, headers)
         self.downloads: list[dict] = []                  # 다운로드 요청 헤더
@@ -70,7 +70,8 @@ class FakeBackend:
         if req.headers.get("x-dalm-internal-key") != KEY:
             return httpx.Response(401)
         kind = ("validation" if "validations" in req.url.path else
-                "explanation" if "match-explanations" in req.url.path else "embedding")
+                "explanation" if "match-explanations" in req.url.path else
+                "translation" if "postcard-translations" in req.url.path else "embedding")
         if kind == "explanation" and not self.explanations:
             return httpx.Response(404)
         if req.url.path.endswith("/claim"):
@@ -313,3 +314,82 @@ def test_bodies_carry_translations_from_impl():
     impl = SimpleNamespace(extract_features=lambda p, c: {**stub.extract_features(p, c), "ai_title_translations": tr})
     body = W.embedding_body({"photo_id": "p1"}, {"image": None}, STUB, impl)
     assert body["ai_title_translations"] == tr
+
+
+# ---------------------------------------------------------------- 엽서 번역(postcard-translations)
+
+POSTCARD = "비밀 약속 1234\n너도 이 노을 봤어? ㅋㅋ"
+
+
+def add_translation(backend, content=POSTCARD, sender_locale="ko"):
+    job = {"job_id": str(uuid.uuid4()), "postcard_id": str(uuid.uuid4()), "content": content,
+           "sender_locale": sender_locale, "attempt": 1}
+    backend.jobs["translation"].append(job)
+    return job
+
+
+def model_translation_cfg():
+    cfg = copy.deepcopy(load_config(REPO_ROOT / "configs" / "v0.yaml"))
+    cfg["feature_store"]["backend"] = "memory"
+    return cfg
+
+
+def test_translation_job_stub_result_without_downloads(backend, caplog):
+    job = add_translation(backend)
+    with caplog.at_level("DEBUG"):
+        assert W.run_once(client(backend), STUB, stub, kinds=("translation",)) == 1
+    body = backend.last(f"/postcard-translations/{job['job_id']}/result")
+    assert body["source_language"] == "ko" and set(body["translations"]) == {"en", "ja"}
+    assert body["model_name"] == "parallel-translator" and body["worker_id"] == "ai-test"
+    assert set(body) == {"worker_id", "source_language", "translations", "llm_model", "model_name", "model_version"}
+    assert not backend.downloads                     # 텍스트 작업: 사진을 받지 않는다
+    assert "1234" not in caplog.text and "노을" not in caplog.text  # 엽서 내용은 로그에 없다
+
+
+@pytest.mark.parametrize("code,retryable", [
+    ("TRANSLATION_TIMEOUT", True), ("LLM_UNAVAILABLE", True),
+    ("INVALID_RESPONSE", False), ("SOURCE_LANGUAGE_UNKNOWN", False), ("DAILY_LIMIT_EXCEEDED", False),
+])
+def test_translation_failures_follow_retry_rules(backend, monkeypatch, code, retryable):
+    from dalm_ai import translate
+
+    def fail(payload, cfg, **_):
+        raise translate.TranslateFailure(code, "msg", retryable)
+    monkeypatch.setattr(translate, "translate_postcard", fail)
+    monkeypatch.setenv("GEMINI_API_KEY", "k")
+    job = add_translation(backend)
+    W.run_once(client(backend), model_translation_cfg(), stub, kinds=("translation",))
+    f = backend.last(f"/postcard-translations/{job['job_id']}/failure")
+    assert (f["error_code"], f["retryable"]) == (code, retryable)
+
+
+def test_unexpected_translation_error_hides_content(backend, monkeypatch, caplog):
+    from dalm_ai import translate
+
+    def boom(payload, cfg, **_):
+        raise ValueError(f"bad {payload['content']}")   # 내용이 들어간 예외 메시지
+    monkeypatch.setattr(translate, "translate_postcard", boom)
+    monkeypatch.setenv("GEMINI_API_KEY", "k")
+    job = add_translation(backend)
+    with caplog.at_level("DEBUG"):
+        W.run_once(client(backend), model_translation_cfg(), stub, kinds=("translation",))
+    f = backend.last(f"/postcard-translations/{job['job_id']}/failure")
+    assert (f["error_code"], f["retryable"]) == ("AI_PROCESSING_ERROR", True)
+    assert "1234" not in f["error_message"] and "1234" not in caplog.text
+
+
+def test_translation_not_claimed_without_key(backend, monkeypatch):
+    """모델 모드에서 키가 없거나 꺼져 있으면 가져가지 않는다: 작업은 Backend에 대기로 남는다."""
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    W._not_ready.clear()
+    add_translation(backend)
+    assert W.run_once(client(backend), model_translation_cfg(), stub, kinds=("translation",)) == 0
+    assert not [p for p, _, _ in backend.posts if "postcard-translations" in p]
+    assert len(backend.jobs["translation"]) == 1
+    W._not_ready.clear()
+
+
+def test_translation_kind_is_default():
+    assert "translation" in W.DEFAULT_KINDS
+    for name in ("v0.yaml", "stub.yaml"):
+        assert "translation" in load_config(REPO_ROOT / "configs" / name)["http_worker"]["kinds"]

@@ -12,6 +12,9 @@ Backend는 Celery를 쓰지 않고 이 방식으로 AI 워커를 기다린다(DA
                                                        model_version}
     POST /internal/v1/match-explanations/{id}/result  {worker_id, explanation, explanation_translations, source,
                                                        fallback_reason, llm_model, model_name, model_version}
+    POST /internal/v1/postcard-translations/claim → {job_id, postcard_id, content, sender_locale, attempt}
+    POST /internal/v1/postcard-translations/{id}/result  {worker_id, source_language, translations, llm_model,
+                                                          model_name, model_version}
     POST /internal/v1/<kind>/{id}/failure       {worker_id, error_code, error_message, retryable}
     헤더 X-DALM-Internal-Key
 
@@ -39,18 +42,26 @@ from dalm_ai.model.image_io import ImageDownloadError, InvalidImage, download_im
 log = logging.getLogger("dalm_ai.http_worker")
 
 PATHS = {"validation": "/internal/v1/photo-validations", "embedding": "/internal/v1/photo-embeddings",
-         "explanation": "/internal/v1/match-explanations"}
+         "explanation": "/internal/v1/match-explanations", "translation": "/internal/v1/postcard-translations"}
 # 작업마다 내려받을 사진: payload 키 → claim 응답의 주소 필드
 IMAGES = {"validation": {"image": "image_url"}, "embedding": {"image": "image_url"},
-          "explanation": {"source_image": "source_image_url", "candidate_image": "candidate_image_url"}}
+          "explanation": {"source_image": "source_image_url", "candidate_image": "candidate_image_url"},
+          "translation": {}}  # 엽서 번역은 텍스트만
 # VLM이 일시적으로 안 될 때(시간 초과·API 오류)는 템플릿을 확정하지 않고 재시도한다
 RETRY_FALLBACKS = {"timeout", "error"}
 
 
-class RetryLater(Exception):
-    def __init__(self, code: str, message: str):
+class JobFailed(Exception):
+    """result 대신 failure로 보낸다. retryable이면 Backend가 다시 시도한다."""
+
+    def __init__(self, code: str, message: str, retryable: bool):
         super().__init__(message)
-        self.code = code
+        self.code, self.retryable = code, retryable
+
+
+class RetryLater(JobFailed):
+    def __init__(self, code: str, message: str):
+        super().__init__(code, message, retryable=True)
 
 
 class Unsupported(Exception):
@@ -145,7 +156,34 @@ def explanation_body(job: dict, images: dict, cfg: dict, impl) -> dict:
                                     "model_name", "model_version")}
 
 
-BUILDERS = {"validation": validation_body, "embedding": embedding_body, "explanation": explanation_body}
+def translation_body(job: dict, images: dict, cfg: dict, impl) -> dict:
+    """엽서 번역. 엽서 내용은 로그·실패 메시지에 넣지 않는다(dalm_ai.translate)."""
+    from dalm_ai import translate
+
+    payload = {"postcard_id": job["postcard_id"], "content": job["content"], "sender_locale": job.get("sender_locale")}
+    try:
+        res = (translate.translate_postcard(payload, cfg) if cfg.get("mode") == "model"
+               else impl.translate_postcard(payload, cfg))
+    except translate.TranslateFailure as e:
+        raise JobFailed(e.code, str(e), e.retryable) from None
+    except Exception as e:  # 예상 못 한 오류도 내용이 섞이지 않게 종류만 보낸다
+        log.warning("translation job=%s postcard_id=%s 처리 오류: %s", job["job_id"], job["postcard_id"],
+                    type(e).__name__)
+        raise JobFailed("AI_PROCESSING_ERROR", type(e).__name__, retryable=True) from None
+    return {k: res.get(k) for k in ("source_language", "translations", "llm_model", "model_name", "model_version")}
+
+
+def ready(kind: str, cfg: dict) -> str | None:
+    """이 종류의 작업을 지금 처리할 수 없는 이유(None이면 가능). 처리할 수 없으면 가져가지 않아 작업이 대기로 남는다."""
+    if kind == "translation" and cfg.get("mode") == "model":
+        from dalm_ai import translate
+        return translate.available(cfg)
+    return None
+
+
+BUILDERS = {"validation": validation_body, "embedding": embedding_body, "explanation": explanation_body,
+            "translation": translation_body}
+DEFAULT_KINDS = ("validation", "embedding", "explanation", "translation")
 
 
 def process(client: BackendClient, kind: str, job: dict, cfg: dict, impl, download=download_image) -> str:
@@ -159,8 +197,8 @@ def process(client: BackendClient, kind: str, job: dict, cfg: dict, impl, downlo
                                     max_bytes=hcfg.get("max_image_bytes", 30 * 1024 * 1024))
                       for key, field in IMAGES[kind].items()}
             body = BUILDERS[kind](job, images, cfg, impl)
-        except RetryLater as e:
-            client.failure(kind, job_id, e.code, str(e), retryable=True)
+        except JobFailed as e:
+            client.failure(kind, job_id, e.code, str(e), retryable=e.retryable)
             return "failure"
         except ImageDownloadError as e:
             client.failure(kind, job_id, "IMAGE_DOWNLOAD_FAILED", str(e), retryable=True)
@@ -173,9 +211,13 @@ def process(client: BackendClient, kind: str, job: dict, cfg: dict, impl, downlo
             client.failure(kind, job_id, "AI_PROCESSING_ERROR", f"{type(e).__name__}: {e}", retryable=True)
             return "failure"
         data = client.result(kind, job_id, body)
-        log.info("%s job=%s %s → %s %s", kind, job_id, job.get("photo_id") or job.get("match_id"),
-                 body.get("status") or body.get("source") or "OK",
-                 body.get("rejection_code") or body.get("explanation") or data.get("match_id") or "")
+        if kind == "translation":  # 엽서 내용·번역은 남기지 않는다
+            log.info("%s job=%s %s → %s %s", kind, job_id, job.get("postcard_id"), body.get("source_language"),
+                     sorted(body.get("translations") or {}))
+        else:
+            log.info("%s job=%s %s → %s %s", kind, job_id, job.get("photo_id") or job.get("match_id"),
+                     body.get("status") or body.get("source") or "OK",
+                     body.get("rejection_code") or body.get("explanation") or data.get("match_id") or "")
         return "result"
     except LeaseLost as e:
         log.warning("%s job=%s 작업 권한 없음(409), 넘어감: %s", kind, job_id, e)
@@ -183,9 +225,10 @@ def process(client: BackendClient, kind: str, job: dict, cfg: dict, impl, downlo
 
 
 _unsupported: set[str] = set()
+_not_ready: set[str] = set()
 
 
-def run_once(client: BackendClient, cfg: dict, impl, kinds=("validation", "embedding", "explanation"),
+def run_once(client: BackendClient, cfg: dict, impl, kinds=DEFAULT_KINDS,
              *, stopping: Callable[[], bool] | None = None) -> int:
     """종류마다 작업을 하나씩 가져가 처리한다. 처리한 개수를 돌려준다(0이면 대기 작업 없음).
     Backend에 없는 작업 종류는 경고 한 번 남기고 건너뛴다(나머지 작업은 계속)."""
@@ -195,6 +238,13 @@ def run_once(client: BackendClient, cfg: dict, impl, kinds=("validation", "embed
             break
         if kind in _unsupported:
             continue
+        reason = ready(kind, cfg)
+        if reason:
+            if kind not in _not_ready:
+                log.warning("%s 작업을 가져가지 않음(%s). 작업은 Backend에 대기로 남는다", kind, reason)
+                _not_ready.add(kind)
+            continue
+        _not_ready.discard(kind)
         try:
             job = client.claim(kind)
         except Unsupported:
@@ -241,7 +291,7 @@ def main(argv=None):
         signal.signal(sig, request_stop)
 
     impl = _impl(cfg)
-    kinds = tuple(hcfg.get("kinds", ["validation", "embedding", "explanation"]))
+    kinds = tuple(hcfg.get("kinds", DEFAULT_KINDS))
     poll, max_backoff = hcfg.get("poll_s", 2), hcfg.get("max_backoff_s", 60)
     log.info("시작 worker_id=%s mode=%s kinds=%s api=%s", worker_id, cfg.get("mode", "stub"), kinds, base_url)
 
