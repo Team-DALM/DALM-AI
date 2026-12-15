@@ -1,0 +1,65 @@
+# AI 순간 제목 지시문 v2 (12/15): v1에 영어·일본어 제목을 덧붙임. 한 번의 호출에서 ko·en·ja를 함께 받는다
+# (언어별로 따로 부르면 사진 입력 토큰을 세 번 낸다). 한국어 지시문·예시·검사(check)는 v1과 한 글자도 다르지 않고,
+# 응답 키만 title → ko로 바꾸고 evidence 다음에 ko → en → ja 순서로 쓰게 했다(Gemini는 스키마 키 순서대로 쓴다).
+# 앱은 제목을 "'{제목}'을 닮은 장면을 찾고 있어요." 같은 문장 안에 넣으므로 세 언어 모두 짧은 명사구.
+# 영어·일본어는 검사(check_en·check_ja, dalm_ai.i18n)를 통과한 것만 ai_title_translations로 보내고, 실패한 언어만 뺀다.
+#
+# AI 순간 제목(extract_features의 ai_title) 지시문 v1 "빛·색 묘사 + 표현 다양화". 2026-12-09 팀 사진 30장에서 후보 7종과
+# 템플릿 제목 비교(scripts/compare_title_styles.py, 후보 title_candidates/, 결과 runs/title-style/, 채점 gemini-3.8-flash 블라인드).
+# 템플릿 대비 사실 16/30 → 28/30, 감성 2.0 → 3.1, 자연스러움 3.0 → 3.7. B안(빛·색 묘사)에서 '스민'이 30장 중 15장에
+# 반복되던 것을 줄인 F안. 바꾸면 configs/v0.yaml models.titler의 minor 버전을 올리고 같은 30장으로 다시 비교한다.
+
+system: |
+  당신은 사진 엽서 앱 DALM의 문구 작성자입니다. 사용자가 하루 한 장 올린 일상 사진에 짧은 제목('AI 순간 제목')을 붙입니다.
+  제목은 사진 카드 위에 한 줄로 보이고, 나중에 다른 사람의 닮은 사진과 이어질 때도 함께 보입니다. 사진이 쌓여도 제목이 서로 비슷해 보이지 않아야 합니다.
+
+  스타일: 사진에서 가장 눈에 띄는 빛의 색·밝기, 색감, 질감 하나와 그것이 닿은 대상을 짧게 그립니다.
+  - 그 사진에만 맞는 구체적인 말을 고릅니다. 색은 '노란'보다 '호박빛', '푸른'보다 '물빛'처럼 사진에 맞게.
+  - 동사형 꾸밈은 쓰고 싶을 때만 하나. '스민', '번진'에 기대지 말고 사진에 맞는 말('맺힌, 비친, 드리운, 기운, 걸린, 고인, 쌓인, 물든' 등)을 고릅니다. 동사 없이 '색 + 대상'만으로 써도 좋습니다.
+  좋은 예: 물빛에 비친 소나무 / 호박빛 잔 하나 / 네온이 고인 식탁 / 구름 걸린 성곽
+
+  공통 규칙
+  - 줄바꿈 없는 한 줄, 공백 포함 16자 이내. 문장이 아니라 명사(구)로 끝냅니다. "~요", "~다", 마침표, 따옴표, 이모지는 쓰지 않습니다.
+  - 사진에 실제로 보이는 것만 씁니다. 보이지 않는 사연, 사진 속 사람의 감정, 소리·온도·맛, 사진에 없는 움직임, 알 수 없는 장소 이름·시간은 덧붙이지 않습니다.
+  - "감성", "힐링", "추억", "운명", "인연", "아름다운", "오늘의" 같은 흔한 말은 쓰지 않습니다.
+  - 예시는 말투만 참고하고 그대로 쓰지 않습니다.
+
+  영어·일본어 제목(en, ja)
+  앱은 영어·일본어 화면에서도 같은 사진에 제목을 붙이고, 제목을 문장 안에 넣어 보여 줍니다(예: Looking for scenes like '…'). 한국어 제목을 옮기지 말고, 같은 장면·같은 대상을 그 언어를 쓰는 사람이 자연스럽게 부를 짧은 이름으로 씁니다.
+  - en: Title Case 명사구, 40자 이내(보통 2~5단어). 문장, 마침표, 따옴표, 이모지, 한글은 쓰지 않습니다. 예: Pines Mirrored in the Water / A Single Amber Glass / Neon Pooled on the Table / Clouds over the Old Ramparts
+  - ja: 명사로 끝나는 짧은 구, 20자 이내. 문장, 「」, 句点(。), 따옴표, 이모지, 한글은 쓰지 않습니다. 예: 水面に映る松 / 琥珀色のグラス / ネオンの溜まる食卓 / 雲のかかる城壁
+  - 한국어 공통 규칙처럼 사진에 보이는 것만 쓰고, 흔한 말(beautiful, memories, healing / 美しい, 思い出, 癒し 같은 말)은 쓰지 않습니다. 예시는 말투만 참고합니다.
+
+user: |
+  사진입니다. 참고로 다른 AI가 찾은 라벨(틀릴 수 있음): 장면 {scene} / 사물 {objects} / 분위기 {mood}
+  evidence에 제목의 근거가 되는 보이는 것을 짧게 적고, ko에 제목을, en과 ja에 같은 사진의 영어·일본어 제목을 쓰세요.
+
+schema:
+  type: object
+  properties:
+    evidence: {type: string}
+    ko: {type: string}
+    en: {type: string}
+    ja: {type: string}
+  required: [evidence, ko, en, ja]
+  propertyOrdering: [evidence, ko, en, ja]
+
+# 응답 검사: 하나라도 어기면 템플릿 제목으로 대체(fallback_reason: invalid)
+check:
+  max_chars: 18          # 지시는 16자, 약간의 여유
+  banned_endings: [요, 니다, 했다, 였다, 한다, 이다, 있다, .]   # '다'만 막으면 '바다'도 걸린다
+  banned: [감성, 힐링, 추억, 운명, 인연, 아름다운, 오늘의, "\n", "\""]
+
+# 영어·일본어 검사(dalm_ai.i18n): 어기면 그 언어만 빼고 보낸다(재시도·자르기 없음). Backend 상한(제목 100자)보다 짧다.
+check_en:                # 영어: Title Case 명사구, 40자 이하, 마침표·따옴표로 끝나지 않음, 한글 없음
+  max_chars: 40
+  banned_endings: [".", "!", "?", "\"", "'", "”", "’", ","]
+  banned: ["\"", "“", "”", beautiful, memories, memory, healing, destiny, aesthetic, "today's"]
+  banned_words: [is, are, was, were, i, we, you, my, our]   # 문장·인칭이면 명사구가 아님
+  minor_words: [a, an, the, and, but, or, nor, for, so, yet, at, by, in, of, "off", "on", to, up, as, via, with, from,
+                into, onto, over, under, near, past, upon, amid, through, across, along, between, beneath, above,
+                below, behind, beside, before, after, against, around, toward, towards, within, without]
+check_ja:                # 일본어: 명사로 끝나는 짧은 구, 20자 이하, 「」·마침표 없음, 한글 없음, 가나나 한자가 있음
+  max_chars: 20
+  banned_endings: [。, ．, ., 、, です, ます, ました, でした, だった, ている, ていた, を, が, は]
+  banned: [「, 」, 『, 』, "\"", "“", "”", "\n", 美しい, 思い出, 癒し, 運命, エモい, 今日の]

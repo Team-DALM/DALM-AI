@@ -112,6 +112,8 @@ def test_validation_and_embedding_results_follow_backend_contract(backend):
     assert dims == STUB["encoder"]["dims"]
     assert body["ai_title"] and set(body["labels"]) == {"scene", "objects", "mood"}
     assert "warm_light" in body["attributes"] and body["model_name"] == "parallel-encoder"
+    # 스텁 제목은 템플릿이라 번역이 없다: 키는 보내되 null(Backend는 한국어 제목을 쓴다)
+    assert "ai_title_translations" in body and body["ai_title_translations"] is None
 
     # 내부 키는 Backend API에만, 서명 주소(S3)로는 보내지 않는다
     assert all(h.get("x-dalm-internal-key") == KEY for _, _, h in backend.posts)
@@ -197,18 +199,21 @@ def test_model_engine_uses_downloaded_photo(backend):
 
 # ---------------------------------------------------------------- 닮은 이유 문장(match-explanations)
 
+TR = {"en": "You both found coffee cups on a table by the window.", "ja": "窓辺のテーブルのコーヒーカップを、二人とも見つめていました。"}
+
+
 class FakeGemini:
-    def __init__(self, sentence="두 사진 모두 창가 테이블에 커피잔이 놓여 있어요.", fail=None):
+    def __init__(self, sentence="두 사진 모두 창가 테이블에 커피잔이 놓여 있어요.", fail=None, translations=None):
         self.calls = []
-        self.sentence, self.fail = sentence, fail
+        self.sentence, self.fail, self.translations = sentence, fail, translations or {}
         self.models = SimpleNamespace(generate_content=self._gen)
 
     def _gen(self, model, contents, config):
         self.calls.append(contents)
         if self.fail:
             raise self.fail
-        return SimpleNamespace(text=json.dumps({"evidence_a": "컵", "evidence_b": "컵", "sentence": self.sentence},
-                                               ensure_ascii=False), usage_metadata=None)
+        return SimpleNamespace(text=json.dumps({"evidence_a": "컵", "evidence_b": "컵", "ko": self.sentence,
+                                                **self.translations}, ensure_ascii=False), usage_metadata=None)
 
 
 @pytest.fixture
@@ -228,6 +233,19 @@ def explain_cfg():
     return cfg
 
 
+def test_explanation_job_sends_translations_with_vlm_sentence(backend, vlm):
+    """모델 설정(지시문 v5, 사실 확인 끔)으로 세 언어를 받아 explanation_translations로 보낸다."""
+    cfg = copy.deepcopy(load_config(REPO_ROOT / "configs" / "v0.yaml"))
+    cfg["mode"], cfg["feature_store"]["backend"] = "stub", "memory"
+    cfg["explainer"]["verify"]["enabled"] = False
+    vlm.translations = TR
+    job = backend.add_explanation()
+    W.run_once(client(backend), cfg, stub, kinds=("explanation",))
+    body = backend.last(f"/match-explanations/{job['job_id']}/result")
+    assert body["source"] == "VLM" and body["explanation"] == vlm.sentence
+    assert body["explanation_translations"] == TR
+
+
 def test_explanation_job_sends_vlm_sentence(backend, vlm):
     job = backend.add_explanation()
     assert W.run_once(client(backend), explain_cfg(), stub, kinds=("explanation",)) == 1
@@ -244,6 +262,7 @@ def test_explanation_template_result_when_disabled(backend, vlm):
     body = backend.last(f"/match-explanations/{job['job_id']}/result")
     assert body["source"] == "TEMPLATE" and body["fallback_reason"] == "disabled"
     assert body["explanation"] == job["explanation"] and not vlm.calls
+    assert "explanation_translations" in body and body["explanation_translations"] is None
 
 
 def test_explanation_vlm_outage_is_retried(backend, vlm):
@@ -264,3 +283,11 @@ def test_backend_without_explanation_api_keeps_other_jobs_running(backend):
     n = len(backend.posts)
     W.run_once(c, STUB, stub)
     assert not [p for p, _, _ in backend.posts[n:] if "match-explanations" in p]  # 한 번 404면 다시 묻지 않음
+
+
+def test_bodies_carry_translations_from_impl():
+    """embedding_body·explanation_body가 작업 결과의 번역을 그대로 싣는다(골라 담는 키에 빠지면 Backend에 안 간다)."""
+    tr = {"en": "Alley in the Afterglow", "ja": "夕焼けがにじむ路地"}
+    impl = SimpleNamespace(extract_features=lambda p, c: {**stub.extract_features(p, c), "ai_title_translations": tr})
+    body = W.embedding_body({"photo_id": "p1"}, {"image": None}, STUB, impl)
+    assert body["ai_title_translations"] == tr

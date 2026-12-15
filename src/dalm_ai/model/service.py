@@ -258,8 +258,8 @@ class Engine:
         if dims and any(len(vectors[e]) != dims[e] for e in ELEMENTS):
             raise RuntimeError(f"벡터 차원 불일치: { {e: len(vectors[e]) for e in ELEMENTS} } != {dims}")
         self.store.put(photo_id, {"vectors": vectors, "labels": labels, "people": info["people"]})
-        # 제목: VLM이 우선, 못 받으면(꺼짐·키 없음·상한·시간 초과·오류·검사 실패) 라벨 템플릿
-        title, reason = vlm_title(photo_id, photo.img, labels, self.vocab, self.cfg)
+        # 제목: VLM이 우선, 못 받으면(꺼짐·키 없음·상한·시간 초과·오류·검사 실패) 라벨 템플릿(번역 없음)
+        title, translations, reason = vlm_title(photo_id, photo.img, labels, self.vocab, self.cfg)
         if title is None:
             title = make_title(photo_id, labels, self.vocab)
             if reason != "disabled":
@@ -267,6 +267,7 @@ class Engine:
         return {
             "photo_id": photo_id,
             "ai_title": title,
+            "ai_title_translations": translations,  # {"en", "ja"} 중 검사 통과한 것, 없으면 None
             "vectors": vectors,
             "labels": labels,
             "attributes": info["attributes"],
