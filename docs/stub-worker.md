@@ -71,9 +71,9 @@ result 요청:
 ```json
 {"worker_id": "...", "source_language": "ko",
  "translations": {"en": "Did you see this sunset too? I just stood there for ages lol", "ja": "君もこの夕焼け見た？ほんとにしばらく立ち止まっちゃった笑"},
- "llm_model": "gemini-3.5-flash-lite", "model_name": "parallel-translator", "model_version": "0.1.0"}
+ "llm_model": "gemini-3.5-flash-lite", "model_name": "parallel-translator", "model_version": "0.2.0"}
 ```
-- `translations`에는 원문 언어 키가 없습니다. 언어별 검사(ko 한글 있음, en 한글·가나·한자 없음, ja 한글 없고 가나·한자 있음, 400자 이하)를 통과하지 못했거나 원문과 똑같은 언어는 빠지고, 하나도 없으면 `null`입니다.
+- `translations`에는 원문 언어 키가 없습니다. 언어별 검사(ko 한글 있음, en 한글·가나·한자 없음, ja 한글 없고 가나·한자 있음, 800자 이하)를 통과하지 못했거나 원문과 똑같은 언어는 빠지고, 하나도 없으면 `null`입니다.
 - 줄바꿈·이모지는 그대로 옮깁니다. 말투(반말·존댓말)를 살리고, 금지어 검사는 하지 않습니다.
 - 엽서 내용은 워커 로그와 실패 메시지(`error_message`)에 넣지 않습니다.
 - 모델 모드에서 번역이 꺼져 있거나(`translator.enabled: false`) `GEMINI_API_KEY`가 없으면 번역 작업을 가져가지 않습니다(작업은 대기로 남음). 스텁은 가짜 번역(`[en] 원문`)을 보냅니다.

@@ -59,7 +59,7 @@ def test_translates_and_drops_source_language(cfg):
     res = run(cfg, client)
     assert res["source_language"] == "ko"
     assert res["translations"] == {"en": GOOD["en"], "ja": GOOD["ja"]}  # 원문 언어 키는 뺀다, 줄바꿈·이모지 유지
-    assert res["model_name"] == "parallel-translator" and res["model_version"] == "0.1.0"
+    assert res["model_name"] == "parallel-translator" and res["model_version"] == "0.2.0"
     assert res["llm_model"] == cfg["translator"]["model"]
     call = client.calls[0]
     assert len(call["contents"]) == 1 and CONTENT in call["contents"][0]  # 텍스트만, 사진 없음
@@ -84,7 +84,7 @@ def test_sender_locale_missing_is_hint_unknown(cfg):
 
 @pytest.mark.parametrize("lang,value,why", [
     ("en", "", "빈 값"), ("en", "   ", "공백뿐"),
-    ("en", "a" * 401, "400자 초과(자르지 않고 뺀다)"),
+    ("en", "a" * 801, "800자 초과(자르지 않고 뺀다)"),
     ("en", "Did you see this 노을 too?", "영어에 한글"),
     ("en", "Did you see this 夕焼け too?", "영어에 가나·한자"),
     ("ja", "Did you see this sunset too?", "일본어에 가나·한자 없음"),
@@ -209,7 +209,7 @@ def test_token_log_format(cfg, caplog):
 # ---------------------------------------------------------------- 언어별 검사, 스텁
 
 def test_postcard_checks():
-    check = {"max_chars": 400}
+    check = {"max_chars": 800}
     assert i18n.valid_postcard_ko("좋아!! 👍", check) and not i18n.valid_postcard_ko("OK!!", check)
     assert i18n.valid_postcard_en("Me too!\nlol 😂", check) and not i18n.valid_postcard_en("Me too 笑", check)
     assert i18n.valid_postcard_ja("ソウル", check) and i18n.valid_postcard_ja("夕焼け", check)
@@ -224,3 +224,10 @@ def test_stub_translation_shape():
     assert res["source_language"] == "ja" and set(res["translations"]) == {"ko", "en"}
     assert res["model_name"] == "parallel-translator" and res["model_version"].endswith("-stub")
     assert stub.translate_postcard({"postcard_id": "p", "content": "hi"}, cfg)["source_language"] == "en"
+
+
+def test_long_english_translation_up_to_800_is_kept(cfg):
+    """200자 한국어 엽서의 영어 번역은 400자를 넘는다(표본에서 최대 약 680자). 800자까지는 보낸다."""
+    en = ("I took this on my way home from work. " * 18)[:680].strip()
+    res = run(cfg, FakeClient({**GOOD, "en": en}))
+    assert res["translations"]["en"] == en and len(en) > 400

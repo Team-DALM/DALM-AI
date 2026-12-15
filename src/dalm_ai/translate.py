@@ -84,10 +84,10 @@ def _ask(client, cfg: dict, content: str, sender_locale: str | None) -> tuple[di
     return i18n.parse_reply(r)
 
 
-def clean(out: dict, content: str, source: str, postcard_id: str, check: dict | None = None) -> dict | None:
+def clean(out: dict, content: str, source: str, postcard_id: str, check: dict) -> dict | None:
     """원문 언어 키를 빼고, 검사에 걸린 언어와 원문과 똑같은 번역을 뺀다. 남은 게 없으면 None."""
     picked = {}
-    original, check = content.strip(), check if check is not None else {"max_chars": 400}
+    original = content.strip()
     for lang in LANGS:
         if lang == source:
             continue

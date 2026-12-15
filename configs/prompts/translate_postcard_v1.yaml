@@ -55,5 +55,6 @@ schema:
 
 # 언어별 검사(dalm_ai.i18n.valid_postcard_*): ko는 한글이 있음, en은 한글·가나·한자 없음, ja는 한글 없고 가나·한자 있음.
 # 공통: 비어 있지 않고 max_chars 이하(Backend 상한과 같음), 원문과 같으면 뺀다. 금지어·끝맺음 검사는 하지 않는다.
+# 800: 한국어·일본어 200자 엽서의 영어 번역이 최대 약 680자(원문의 3.4배)라 400자에서는 빠졌다(translator 0.2.0).
 check:
-  max_chars: 400
+  max_chars: 800
