@@ -154,6 +154,7 @@ def extract_features(payload: dict, cfg: dict) -> dict:
     return {
         "photo_id": photo_id,
         "ai_title": title,
+        "ai_title_translations": None,  # 스텁 제목은 템플릿이라 번역 없음(Backend는 한국어 제목을 쓴다)
         "vectors": {e: stub_vector(photo_id, e, dims[e]) for e in ELEMENTS},
         "labels": labels,
         "attributes": {"warm_light": round(_unit(photo_id, "warm_light"), 3)},
