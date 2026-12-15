@@ -113,3 +113,22 @@ def pick(out: dict, prompt: dict, validators: dict, what: str, ref: str) -> dict
         else:
             log.info("%s %s 검사 실패(그 언어만 뺌) %s: %r", what, lang, ref, text)
     return picked or None
+
+
+# ---------------------------------------------------------------- 엽서 번역(사용자가 쓴 글)
+
+def _postcard_common(s: str, check: dict) -> bool:
+    """비어 있지 않고 max_chars 이하. 금지어·끝맺음 검사는 하지 않는다(사용자가 쓴 글의 말투를 그대로 옮긴다)."""
+    return 0 < len(s) <= check["max_chars"]
+
+
+def valid_postcard_ko(s: str, check: dict) -> bool:
+    return _postcard_common(s, check) and bool(HANGUL.search(s))
+
+
+def valid_postcard_en(s: str, check: dict) -> bool:
+    return _postcard_common(s, check) and not HANGUL.search(s) and not KANA_KANJI.search(s)
+
+
+def valid_postcard_ja(s: str, check: dict) -> bool:
+    return _postcard_common(s, check) and not HANGUL.search(s) and bool(KANA_KANJI.search(s))

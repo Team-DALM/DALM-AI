@@ -15,6 +15,8 @@
 #     라벨 템플릿 제목이 팀 사진 30장 중 14장에서 사진과 맞지 않았다(당구대 → "식당에서 만난 테이블"). 후보 7종 블라인드
 #     비교(scripts/compare_title_styles.py)에서 사실 16/30 → 28/30, 감성 2.0 → 3.1. 실패하면 템플릿 제목(추출은 멈추지
 #     않음). 벡터는 그대로라 encoder minor. 사진마다 Google로 전송되므로 개인정보 처리방침 국외 이전 범위가 넓어진다.
+#   translator 0.1.0 (12/15) 엽서 번역 작업(/internal/v1/postcard-translations) 추가. Gemini 한 번 호출(텍스트만)로 원문 언어
+#     판정과 ko·en·ja 번역(지시문 translate_postcard_v1.yaml). 언어별 검사를 통과한 언어만, 원문과 같으면 뺀다.
 #   encoder 1.3.0 · titler 0.2.0 (12/15) 영어·일본어 제목(ai_title_translations) 추가. 지시문 ai_title_v2.yaml로 한 번의
 #     호출에서 ko·en·ja를 함께 받는다(한국어 지시문·검사는 v1 그대로). 영어·일본어는 언어별 검사(dalm_ai.i18n)를 통과한
 #     것만 보낸다. 제목 캐시 키에 지시문 이름을 넣어 v1 제목(번역 없음)을 다시 쓰지 않는다. 벡터는 그대로라 encoder minor.
@@ -60,7 +62,8 @@ models:
   reranker: {name: parallel-reranker, version: 0.3.1}
   summarizer: {name: parallel-summarizer, version: 0.1.0}
   explainer: {name: parallel-explainer, version: 0.4.0}
-  titler: {name: parallel-titler, version: 0.2.0}      # ai_title 지시문 버전(응답에는 encoder 버전이 실림)
+  titler: {name: parallel-titler, version: 0.2.0}
+  translator: {name: parallel-translator, version: 0.1.0}      # ai_title 지시문 버전(응답에는 encoder 버전이 실림)
 
 runtime:
   device: cpu          # cpu | mps | cuda
@@ -69,7 +72,7 @@ runtime:
   max_side: 1024       # 읽은 원본을 이 크기로 줄여 모든 처리에 쓴다
 
 http_worker:                 # Backend 내부 API 연동(python -m dalm_ai.http_worker). 주소·키는 환경변수
-  kinds: [validation, embedding, explanation]   # Backend에 없는 종류는 404면 건너뜀
+  kinds: [validation, embedding, explanation, translation]   # Backend에 없는 종류는 404면 건너뜀
   poll_s: 2                  # 대기 작업이 없을 때 다시 묻는 간격
   max_backoff_s: 60          # Backend 연결 실패 시 최대 대기
   api_timeout_s: 30
@@ -257,3 +260,15 @@ titler:
   timeout_s: 4                      # 추출 p95 목표 3초 + 여유. 넘으면 템플릿
   daily_limit: 3000                 # 하루 호출 상한. 넘으면 템플릿
   cache_ttl_s: 2592000              # 같은 사진의 VLM 제목 보관 30일(재요청 멱등)
+
+translator:
+  # 엽서 번역: 받는 사람의 언어가 원문과 다를 때 Backend가 만든 작업. 원문 언어 판정 + ko·en·ja 번역을 한 번에.
+  # 엽서 내용이 Google로 전송되므로 결제 계정이 연결된 유료 등급 프로젝트의 키만 쓴다. 내용은 로그에 남기지 않는다.
+  # 꺼져 있거나 키가 없으면 워커가 번역 작업을 가져가지 않는다(작업은 대기로 남음).
+  enabled: true
+  model: gemini-3.5-flash-lite      # 표본 32개: 입력 약 900토큰·출력 평균 93(최대 352)토큰, 응답 평균 0.85초(최대 1.5초) (12/15)
+  thinking: {thinking_level: minimal}
+  prompt: configs/prompts/translate_postcard_v1.yaml
+  max_output_tokens: 800            # 190자 한국어 엽서(원문 + 영어·일본어)가 352토큰. 넘으면 잘린 JSON → 재시도 없는 실패
+  timeout_s: 6                      # 최대 1.5초 + 여유. 넘으면 재시도(TRANSLATION_TIMEOUT)
+  daily_limit: 3000                 # 하루 호출 상한. 넘으면 재시도 없는 실패(DAILY_LIMIT_EXCEEDED)
